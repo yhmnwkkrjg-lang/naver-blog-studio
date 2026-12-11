@@ -195,6 +195,43 @@
   <!-- ============================================ STEP 5 -->
   <section class="panel" data-panel="5">
     <div class="card">
+      <div class="kw-head">
+        <h3>사진 배경 <span class="muted small">· AI로 만들거나 내 사진을 그대로 넣습니다</span></h3>
+        <span class="small muted" id="photoState">배경: 색 테마</span>
+      </div>
+      <div class="grid-2 mt10">
+        <div>
+          <label class="field" for="inpImgPrompt">AI 이미지 설명</label>
+          <textarea id="inpImgPrompt" rows="3" placeholder="예: 밝은 아침 햇살이 드는 책상, 서류와 커피, 따뜻한 색감, 사진처럼"></textarea>
+          <div class="row mt8">
+            <button class="btn" id="btnAiImage" type="button">✨ AI 이미지 생성</button>
+            <button class="btn ghost small" id="btnPromptFromTitle" type="button">제목으로 채우기</button>
+          </div>
+          <div class="small muted mt8" id="aiImageStatus">키가 없으면 아래 [내 사진 불러오기]로 사진·AI 이미지를 넣어도 됩니다.</div>
+        </div>
+        <div>
+          <label class="field">내 사진 / 이미 만든 AI 사진</label>
+          <div class="drop-zone" id="dropZone">
+            <div class="dz-icon">🖼️</div>
+            <div class="small">여기로 사진을 끌어다 놓으세요</div>
+            <button class="btn soft small" id="btnPickPhoto" type="button">🖼️ 내 사진 불러오기</button>
+            <input type="file" id="inpPhotoFile" accept="image/*" hidden>
+          </div>
+          <div class="row mt8">
+            <button class="btn ghost small" id="btnClearPhoto" type="button">배경 지우기</button>
+            <button class="btn ghost small" id="btnOpenImage" type="button">🖼️ 이미지 크게 열기 / 다른 이름으로 저장</button>
+          </div>
+        </div>
+      </div>
+      <div class="range-row mt10" id="scrimRow">
+        <label class="field" for="rngScrim" style="margin:0;min-width:90px">사진 어둡게</label>
+        <input type="range" id="rngScrim" min="0" max="85" step="5" value="65">
+        <output id="outScrim">65%</output>
+      </div>
+      <div class="inline-hint">사진을 넣으면 글자가 읽히도록 사진 위를 살짝 덮습니다. 0%는 사진 그대로, 85%는 글자가 가장 잘 보입니다. 사진 배경은 이 화면을 닫으면 사라지지만, 저장한 PNG에는 그대로 남습니다.</div>
+    </div>
+
+    <div class="card">
       <h2>5. 카드 이미지 만들기</h2>
       <p class="lead">브라우저에서 바로 그려서 PNG로 저장합니다. 설치할 프로그램이 없습니다. 1번 이미지가 대표 썸네일이 됩니다.</p>
       <div class="img-layout">
@@ -242,13 +279,29 @@
           </div>
           <div class="row">
             <button class="btn" id="btnDownload">⬇ PNG 저장</button>
+            <button class="btn soft small" id="btnDownloadAll">전체 PNG 저장</button>
             <button class="btn ghost small" id="btnApplyAll">전체 카드에 적용</button>
           </div>
           <div class="small muted" id="imgStatus"></div>
+          <div class="save-path hidden" id="savePathBox">
+            <span>💾 <b id="savePathText"></b> 에 저장했습니다</span>
+            <button class="btn link small" id="btnRevealFolder" type="button">📁 폴더 열기</button>
+          </div>
         </div>
         <div>
           <div class="preview-stage">
             <canvas id="canvasMain" width="1080" height="1080"></canvas>
+          </div>
+          <div class="save-fallback hidden" id="saveFallback">
+            <div class="row" style="justify-content:space-between">
+              <b class="small">저장용 미리보기</b>
+              <span class="tiny muted">이미지를 우클릭(모바일은 길게) → '이미지 저장'을 골라도 저장됩니다.</span>
+            </div>
+            <img id="fallbackImg" alt="저장용 이미지 미리보기">
+            <div class="row mt8">
+              <a class="btn ghost small" id="btnFallbackOpen" target="_blank" rel="noreferrer">새 창에서 열기</a>
+              <button class="btn ghost small" id="btnFallbackClose" type="button">닫기</button>
+            </div>
           </div>
         </div>
       </div>
@@ -259,7 +312,8 @@
         <h3>소제목 카드 <span class="muted small">· 원고의 소제목마다 1장</span></h3>
         <div class="row">
           <button class="btn ghost small" id="btnMakeCards">소제목 카드 만들기</button>
-          <button class="btn soft small" id="btnDownloadAll">전체 PNG 저장</button>
+          <button class="btn soft small" id="btnDownloadAll2">전체 PNG 저장</button>
+          <button class="btn ghost small" id="btnRevealFolder2" type="button">📁 저장 폴더 열기</button>
         </div>
       </div>
       <div class="small muted mt8" id="cardsStatus">원고를 먼저 쓰면 소제목이 자동으로 들어갑니다.</div>

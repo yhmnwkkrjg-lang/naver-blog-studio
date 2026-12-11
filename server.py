@@ -10,9 +10,11 @@ Python 3 표준 라이브러리만 씁니다. (pip install 필요 없음)
 - 글 발행도 자동으로 하지 않습니다. 6단계 미리보기에서 복사해서 직접 붙여넣습니다.
 """
 
+import base64
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import threading
@@ -29,7 +31,7 @@ PORT = int(os.environ.get("PORT", "8788"))
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 KST = timezone(timedelta(hours=9))
-APP_VERSION = "1.2"
+APP_VERSION = "1.3"
 REPO_RAW_BASE = "https://raw.githubusercontent.com/yhmnwkkrjg-lang/naver-blog-studio/main"
 
 # 윈도우 콘솔(cp949)에서도 한글 출력이 깨지거나 멈추지 않게
@@ -47,6 +49,9 @@ SEARCH_LIST = "https://section.blog.naver.com/ajax/SearchList.naver"
 MOBILE_POST = "https://m.blog.naver.com/{blog_id}/{log_no}"
 
 MAX_BODY = 2 * 1024 * 1024
+MAX_BODY_IMAGES = 64 * 1024 * 1024
+SAVED_DIR_NAME = "saved_images"
+MAX_IMAGE_BYTES = 16 * 1024 * 1024
 
 
 # ============================================================ 공용 HTTP
@@ -1053,6 +1058,383 @@ def ai_payload(payload):
             "data": data, "prompt": {"system": SYSTEM_PROMPT, "user": prompt}}
 
 
+# ============================================================ AI 이미지 생성
+
+GEMINI_IMAGE_MODELS = [
+    "imagen-4.0-generate-001",
+    "imagen-3.0-generate-002",
+    "imagen-4.0-fast-generate-001",
+]
+GEMINI_IMAGE_CHAT_MODELS = [
+    "gemini-2.5-flash-image",
+    "gemini-2.5-flash-image-preview",
+    "gemini-2.0-flash-exp-image-generation",
+]
+OPENAI_IMAGE_MODELS = ["gpt-image-1", "dall-e-3"]
+
+
+def _data_url(mime, b64):
+    if not b64:
+        return None
+    b64 = "".join(str(b64).split())
+    if len(b64) < 40:
+        return None
+    return "data:%s;base64,%s" % (mime or "image/png", b64)
+
+
+def _url_to_data_url(url, timeout=45):
+    """OpenAI가 URL로만 돌려줄 때: 서버에서 받아 data URL로 바꿉니다.
+    (브라우저에서 URL 이미지를 canvas에 그리면 캔버스가 오염되어 저장이 막힙니다)"""
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "image/*"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read()
+        ctype = r.headers.get("Content-Type") or "image/png"
+    if not raw or len(raw) > MAX_IMAGE_BYTES:
+        raise RuntimeError("이미지 파일이 너무 크거나 비어 있습니다.")
+    mime = "image/png"
+    if "jpeg" in ctype or "jpg" in ctype:
+        mime = "image/jpeg"
+    elif "webp" in ctype:
+        mime = "image/webp"
+    return "data:%s;base64,%s" % (mime, base64.b64encode(raw).decode("ascii"))
+
+
+def _gemini_imagen(api_key, model, prompt, aspect):
+    url = ("https://generativelanguage.googleapis.com/v1beta/models/%s:predict?key=%s"
+           % (model, urllib.parse.quote(api_key)))
+    payload = {
+        "instances": [{"prompt": prompt}],
+        "parameters": {"sampleCount": 1, "aspectRatio": aspect},
+    }
+    try:
+        data = http_post_json(url, payload, timeout=120)
+    except ApiError as e:
+        if e.code == 400 and "aspectRatio" in (e.body or ""):
+            payload["parameters"].pop("aspectRatio", None)
+            data = http_post_json(url, payload, timeout=120)
+        else:
+            raise
+    mime = None
+    for pred in (data.get("predictions") or []):
+        if not isinstance(pred, dict):
+            continue
+        b64 = pred.get("bytesBase64Encoded") or pred.get("bytes_base64_encoded")
+        if b64:
+            d = _data_url(pred.get("mimeType") or "image/png", b64)
+            if d:
+                return d, model
+    if data.get("predictions"):
+        raise RuntimeError("Imagen 응답에 이미지 데이터가 없습니다.")
+    raise RuntimeError("Imagen이 이미지를 돌려주지 않았습니다.")
+
+
+def _gemini_chat_image(api_key, model, prompt):
+    url = ("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s"
+           % (model, urllib.parse.quote(api_key)))
+    payload = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]},
+    }
+    data = None
+    last = None
+    for modalities in (["IMAGE", "TEXT"], ["IMAGE"], ["TEXT", "IMAGE"]):
+        payload["generationConfig"]["responseModalities"] = modalities
+        try:
+            data = http_post_json(url, payload, timeout=120)
+            break
+        except ApiError as e:
+            last = e
+            if e.code == 400 and ("responseModalities" in (e.body or "")
+                                  or "response_modalities" in (e.body or "")):
+                continue
+            raise
+    if data is None:
+        raise last or RuntimeError("이미지 모델 호출에 실패했습니다.")
+
+    for cand in (data.get("candidates") or []):
+        parts = ((cand.get("content") or {}).get("parts") or [])
+        for part in parts:
+            if not isinstance(part, dict):
+                continue
+            inline = part.get("inlineData") or part.get("inline_data")
+            if inline and inline.get("data"):
+                d = _data_url(inline.get("mimeType") or inline.get("mime_type") or "image/png",
+                              inline.get("data"))
+                if d:
+                    return d, model
+    block = (data.get("promptFeedback") or {}).get("blockReason")
+    if block:
+        raise RuntimeError("요청이 안전 필터에 걸렸습니다. 표현을 조금 바꿔 보세요.")
+    raise RuntimeError("이 모델이 이미지를 돌려주지 않았습니다(텍스트만 생성). 다른 설명으로 다시 시도해 보세요.")
+
+
+def _openai_image(api_key, model, prompt, kind):
+    if model.startswith("dall-e"):
+        size = "1792x1024" if kind == "card" else "1024x1024"
+    else:
+        size = "1536x1024" if kind == "card" else "1024x1024"
+    payload = {"model": model, "prompt": prompt, "n": 1, "size": size}
+    if not model.startswith("gpt-image"):
+        payload["response_format"] = "b64_json"
+    try:
+        data = http_post_json("https://api.openai.com/v1/images/generations", payload,
+                              headers={"Authorization": "Bearer " + api_key}, timeout=120)
+    except ApiError as e:
+        body = e.body or ""
+        if e.code == 400 and "size" in body and kind == "card":
+            payload["size"] = "1024x1024"
+            data = http_post_json("https://api.openai.com/v1/images/generations", payload,
+                                  headers={"Authorization": "Bearer " + api_key}, timeout=120)
+        elif e.code == 400 and "response_format" in body:
+            payload.pop("response_format", None)
+            data = http_post_json("https://api.openai.com/v1/images/generations", payload,
+                                  headers={"Authorization": "Bearer " + api_key}, timeout=120)
+        else:
+            raise
+    for item in (data.get("data") or []):
+        if not isinstance(item, dict):
+            continue
+        d = _data_url("image/png", item.get("b64_json"))
+        if d:
+            return d, model
+        if item.get("url"):
+            return _url_to_data_url(item["url"]), model
+    raise RuntimeError("OpenAI가 이미지를 돌려주지 않았습니다.")
+
+
+def _friendly_image_error(provider, e):
+    if isinstance(e, ApiError):
+        text = (e.body or "")[:800]
+        msg = text
+        try:
+            data = json.loads(text)
+            err = data.get("error")
+            if isinstance(err, dict):
+                msg = err.get("message") or text
+            elif isinstance(err, str):
+                msg = err
+        except Exception:
+            pass
+        low = msg.lower()
+        if e.code in (401, 403) and ("api key" in low or "api_key" in low or "invalid" in low):
+            return "API 키가 올바르지 않습니다. ⚙ 설정에서 키를 다시 확인해 주세요."
+        if e.code == 403 and ("billing" in low or "paid" in low or "plan" in low or "quota" in low):
+            return ("이 키로는 이미지 생성이 열려 있지 않습니다(결제·플랜 제한). "
+                    "Google AI Studio에서 이미지 모델 사용 가능 여부를 확인하거나, "
+                    "아래 [🖼️ 내 사진 불러오기]로 사진을 넣어 주세요.")
+        if e.code == 429:
+            return ("이미지 생성 무료 한도에 걸렸습니다. 1~2분 뒤 다시 시도하거나, "
+                    "다른 키를 쓰거나, [🖼️ 내 사진 불러오기]로 사진을 넣어 주세요.")
+        if e.code == 404:
+            return "이 키에서 쓸 수 있는 이미지 모델을 찾지 못했습니다. (모델명을 바꿔 보세요)"
+        if e.code == 400 and ("safety" in low or "policy" in low or "blocked" in low):
+            return "설명이 안전 정책에 걸렸습니다. 사람·브랜드 이름을 빼고 다시 시도해 보세요."
+        if e.code >= 500:
+            return "%s 서버가 잠시 응답하지 않습니다. 다시 시도해 주세요." % provider
+        return "%s 이미지 오류 (HTTP %s): %s" % (provider, e.code, msg[:220])
+    return str(e) or "이미지를 만들지 못했습니다."
+
+
+def image_payload(payload):
+    prompt = (payload.get("prompt") or "").strip()
+    if not prompt:
+        raise ValueError("어떤 사진을 만들지 한 줄로 적어 주세요.")
+    if len(prompt) > 2000:
+        prompt = prompt[:2000]
+    kind = "card" if (payload.get("kind") or "") == "card" else "thumb"
+    aspect = "16:9" if kind == "card" else "1:1"
+    provider = (payload.get("provider") or "gemini").lower()
+
+    cfg = load_config()
+    api_key = (payload.get("apiKey") or "").strip() or (cfg.get("apiKey") or "").strip()
+    if not api_key:
+        return {"ok": False, "mode": "no_key",
+                "error": ("AI 이미지를 만들려면 ⚙ 설정에서 Gemini 또는 OpenAI API 키를 먼저 넣어 주세요. "
+                          "키가 없어도 [🖼️ 내 사진 불러오기]로 사진·AI 이미지를 그대로 배경에 넣고 저장할 수 있습니다.")}
+    if provider not in ("gemini", "openai"):
+        provider = "gemini" if api_key.startswith("AIza") else "openai"
+
+    model = (payload.get("model") or "").strip()
+    errors = []
+    t0 = time.time()
+
+    if provider == "gemini":
+        imagen = ([model] if model and "imagen" in model.lower() else []) \
+            + [m for m in GEMINI_IMAGE_MODELS if m != model]
+        chat = ([model] if model and "image" in model.lower() and "imagen" not in model.lower() else []) \
+            + [m for m in GEMINI_IMAGE_CHAT_MODELS if m != model]
+        for m in imagen:
+            try:
+                data_url, used = _gemini_imagen(api_key, m, prompt, aspect)
+                return {"ok": True, "mode": "ai", "provider": "gemini", "model": used,
+                        "kind": kind, "dataUrl": data_url,
+                        "elapsedMs": int((time.time() - t0) * 1000)}
+            except ApiError as e:
+                errors.append((e, m))
+                if e.code in (400, 401, 403, 404):
+                    continue
+                raise
+            except Exception as e:  # noqa: BLE001
+                errors.append((e, m))
+                continue
+        for m in chat:
+            try:
+                data_url, used = _gemini_chat_image(api_key, m, prompt)
+                return {"ok": True, "mode": "ai", "provider": "gemini", "model": used,
+                        "kind": kind, "dataUrl": data_url,
+                        "elapsedMs": int((time.time() - t0) * 1000)}
+            except ApiError as e:
+                errors.append((e, m))
+                if e.code in (400, 401, 403, 404):
+                    continue
+                raise
+            except Exception as e:  # noqa: BLE001
+                errors.append((e, m))
+                continue
+    else:
+        models = ([model] if model else []) + [m for m in OPENAI_IMAGE_MODELS if m != model]
+        for m in models:
+            try:
+                data_url, used = _openai_image(api_key, m, prompt, kind)
+                return {"ok": True, "mode": "ai", "provider": "openai", "model": used,
+                        "kind": kind, "dataUrl": data_url,
+                        "elapsedMs": int((time.time() - t0) * 1000)}
+            except ApiError as e:
+                errors.append((e, m))
+                if e.code in (400, 403, 404):
+                    continue
+                raise
+            except Exception as e:  # noqa: BLE001
+                errors.append((e, m))
+                continue
+
+    if not errors:
+        return {"ok": False, "mode": "error", "provider": provider,
+                "error": "이미지를 만들지 못했습니다. 다시 시도해 주세요."}
+
+    api_errs = [x for x in errors if isinstance(x[0], ApiError)]
+    pick = api_errs[-1][0] if api_errs else errors[-1][0]
+    # 403/429가 섞여 있으면 그쪽이 더 원인에 가깝습니다
+    for pri in (403, 429, 401, 400, 404):
+        for e, _m in errors:
+            if isinstance(e, ApiError) and e.code == pri:
+                pick = e
+                break
+        else:
+            continue
+        break
+    return {"ok": False, "mode": "error", "provider": provider,
+            "error": _friendly_image_error(provider, pick),
+            "tried": [m for _e, m in errors]}
+
+
+# ============================================================ 이미지 파일 저장
+
+SAFE_NAME_RE = re.compile(r"[^0-9A-Za-z가-힣ㄱ-ㅎㅏ-ㅣ._()\[\] -]+")
+DATA_URL_RE = re.compile(r"^data:image/(png|jpe?g|webp|gif);base64,", re.I)
+DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+DATE_DIR_SUB_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_[0-9A-Za-z가-힣_-]{1,24}$")
+
+
+def _safe_dir_name(folder):
+    today = datetime.now(KST).strftime("%Y-%m-%d")
+    folder = (folder or "").strip()
+    if DATE_DIR_RE.match(folder) or DATE_DIR_SUB_RE.match(folder):
+        return folder
+    return today
+
+
+def _safe_file_name(name, index):
+    base = os.path.basename(str(name or "").replace("\\", "/").strip())
+    base = SAFE_NAME_RE.sub("_", base).strip(" .")
+    if not base:
+        base = "image_%02d.png" % (index + 1)
+    stem, ext = os.path.splitext(base)
+    if ext.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+        stem = (stem + ext).strip(" .")
+        ext = ".png"
+    stem = (stem or ("image_%02d" % (index + 1)))[:60]
+    return stem + ext
+
+
+def save_images_payload(payload):
+    images = payload.get("images")
+    if not isinstance(images, list) or not images:
+        raise ValueError("저장할 이미지가 없습니다. 먼저 카드를 그려 주세요.")
+    if len(images) > 40:
+        raise ValueError("한 번에 40장까지만 저장할 수 있습니다.")
+
+    day = _safe_dir_name(payload.get("folder"))
+    root = os.path.join(BASE_DIR, SAVED_DIR_NAME)
+    root_real = os.path.realpath(root)
+    target = os.path.join(root, day)
+    target_real = os.path.realpath(target)
+    if target_real != root_real and not target_real.startswith(root_real + os.sep):
+        raise ValueError("저장 경로가 올바르지 않습니다.")
+    os.makedirs(target_real, exist_ok=True)
+
+    saved = []
+    used = set()
+    for idx, item in enumerate(images):
+        if not isinstance(item, dict):
+            continue
+        data_url = str(item.get("dataUrl") or "").strip()
+        m = DATA_URL_RE.match(data_url)
+        if not m:
+            continue
+        try:
+            blob = base64.b64decode(data_url[m.end():], validate=False)
+        except Exception:  # noqa: BLE001
+            continue
+        if not blob or len(blob) > MAX_IMAGE_BYTES:
+            continue
+        name = _safe_file_name(item.get("name"), idx)
+        stem, ext = os.path.splitext(name)
+        final = name
+        n = 2
+        while final.lower() in used:
+            final = "%s_%d%s" % (stem, n, ext)
+            n += 1
+            if n > 200:
+                break
+        full = os.path.join(target_real, final)
+        if not os.path.realpath(full).startswith(target_real + os.sep):
+            continue
+        tmp = full + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(blob)
+        os.replace(tmp, full)
+        used.add(final.lower())
+        saved.append({"name": final, "bytes": len(blob), "path": "%s/%s/%s" % (SAVED_DIR_NAME, day, final)})
+
+    if not saved:
+        raise ValueError("이미지 데이터를 읽지 못했습니다. 카드를 다시 그린 뒤 저장해 주세요.")
+
+    return {"ok": True, "dir": "%s/%s" % (SAVED_DIR_NAME, day),
+            "absDir": target_real, "date": day, "count": len(saved), "files": saved}
+
+
+def open_saved_folder_payload(payload):
+    day = _safe_dir_name(payload.get("dir") or payload.get("folder"))
+    root = os.path.join(BASE_DIR, SAVED_DIR_NAME)
+    root_real = os.path.realpath(root)
+    target = os.path.realpath(os.path.join(root, day))
+    if target != root_real and not target.startswith(root_real + os.sep):
+        raise ValueError("저장 경로가 올바르지 않습니다.")
+    os.makedirs(target, exist_ok=True)
+    try:
+        if os.name == "nt":
+            os.startfile(target)  # type: ignore[attr-defined]  # noqa: S606
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", target])
+        else:
+            subprocess.Popen(["xdg-open", target])
+    except Exception:  # noqa: BLE001
+        return {"ok": False, "dir": "%s/%s" % (SAVED_DIR_NAME, day), "absDir": target,
+                "error": "폴더를 자동으로 열지 못했습니다. 이 경로를 직접 열어 주세요: %s" % target}
+    return {"ok": True, "dir": "%s/%s" % (SAVED_DIR_NAME, day), "absDir": target}
+
+
 # ============================================================ 서버
 
 STATIC_TYPES = {
@@ -1151,8 +1533,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
         length = int(self.headers.get("Content-Length") or 0)
-        if length > MAX_BODY:
-            return self._err("요청이 너무 큽니다.", 413)
+        limit = MAX_BODY_IMAGES if parsed.path == "/api/save_images" else MAX_BODY
+        if length > limit:
+            return self._err("요청이 너무 큽니다. 이미지를 줄여서 다시 시도해 주세요.", 413)
         raw = self.rfile.read(length) if length else b"{}"
         try:
             payload = json.loads(raw.decode("utf-8") or "{}")
@@ -1168,6 +1551,33 @@ class Handler(BaseHTTPRequestHandler):
                 self._err(str(e))
             except Exception as e:  # noqa: BLE001
                 self._err("생성 중 문제가 생겼습니다 (%s)." % type(e).__name__, 500)
+            return
+
+        if parsed.path == "/api/image":
+            try:
+                self._json(image_payload(payload))
+            except ValueError as e:
+                self._err(str(e))
+            except Exception as e:  # noqa: BLE001
+                self._err("이미지를 만들지 못했습니다 (%s)." % type(e).__name__, 500)
+            return
+
+        if parsed.path == "/api/save_images":
+            try:
+                self._json(save_images_payload(payload))
+            except ValueError as e:
+                self._err(str(e))
+            except Exception as e:  # noqa: BLE001
+                self._err("이미지를 저장하지 못했습니다 (%s)." % type(e).__name__, 500)
+            return
+
+        if parsed.path == "/api/reveal_images":
+            try:
+                self._json(open_saved_folder_payload(payload))
+            except ValueError as e:
+                self._err(str(e))
+            except Exception as e:  # noqa: BLE001
+                self._err("폴더를 열지 못했습니다 (%s)." % type(e).__name__, 500)
             return
 
         if parsed.path == "/api/benchmark":

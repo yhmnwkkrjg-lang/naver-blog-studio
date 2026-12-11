@@ -9,6 +9,8 @@
   var settings = { provider: 'gemini', keys: { gemini: '', openai: '' }, models: { gemini: '', openai: '' } };
   var fileKey = false;
   var maxVisited = 1;
+  var bgPhoto = null;        // { img: Image, name: string, dataUrl: string }  (새로고침하면 사라짐)
+  var lastSavedDir = '';     // 마지막으로 저장한 saved_images 폴더 (예: saved_images/2026-12-11)
 
   // ------------------------------------------------------------------ helpers
   function $(id) { return document.getElementById(id); }
@@ -147,7 +149,8 @@
   function storyImage() {
     return {
       kind: 'thumb', title: '', badge: '', sub: '', theme: 'green', size: 100,
-      align: 'left', pattern: 'dots', watermark: '오늘의 지원금 연구소', cards: []
+      align: 'left', pattern: 'dots', watermark: '오늘의 지원금 연구소', cards: [],
+      scrim: 65, prompt: ''
     };
   }
   function loadState() {
@@ -878,33 +881,85 @@
     var light = (opt.theme === 'cream' || opt.theme === 'mint' || opt.theme === 'yellow');
 
     ctx.clearRect(0, 0, W, H);
-    var grad = ctx.createLinearGradient(0, 0, W, H);
-    grad.addColorStop(0, th.bg1);
-    grad.addColorStop(1, th.bg2);
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, W, H);
 
-    ctx.save();
-    if (opt.pattern === 'dots') {
-      ctx.fillStyle = light ? 'rgba(0,0,0,.055)' : 'rgba(255,255,255,.10)';
-      for (var y0 = 46; y0 < H; y0 += 46) {
-        for (var x0 = 46; x0 < W; x0 += 46) {
-          ctx.beginPath();
-          ctx.arc(x0, y0, 3.2, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-    } else if (opt.pattern === 'lines') {
-      ctx.strokeStyle = light ? 'rgba(0,0,0,.05)' : 'rgba(255,255,255,.09)';
-      ctx.lineWidth = 2;
-      for (var i = -H; i < W; i += 38) {
-        ctx.beginPath();
-        ctx.moveTo(i, H);
-        ctx.lineTo(i + H, 0);
-        ctx.stroke();
+    // 배경: 사진이 있으면 사진(cover), 없으면 색 테마
+    var photoImg = (bgPhoto && bgPhoto.img) || null;
+    var usedPhoto = false;
+    if (photoImg) {
+      var iw = photoImg.naturalWidth || photoImg.width || 0;
+      var ih = photoImg.naturalHeight || photoImg.height || 0;
+      if (iw && ih) {
+        var cover = Math.max(W / iw, H / ih);
+        var dw = iw * cover;
+        var dh = ih * cover;
+        try {
+          ctx.drawImage(photoImg, (W - dw) / 2, (H - dh) / 2, dw, dh);
+          usedPhoto = true;
+        } catch (e) { usedPhoto = false; }
       }
     }
-    ctx.restore();
+
+    if (!usedPhoto) {
+      var grad = ctx.createLinearGradient(0, 0, W, H);
+      grad.addColorStop(0, th.bg1);
+      grad.addColorStop(1, th.bg2);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, W, H);
+
+      ctx.save();
+      if (opt.pattern === 'dots') {
+        ctx.fillStyle = light ? 'rgba(0,0,0,.055)' : 'rgba(255,255,255,.10)';
+        for (var y0 = 46; y0 < H; y0 += 46) {
+          for (var x0 = 46; x0 < W; x0 += 46) {
+            ctx.beginPath();
+            ctx.arc(x0, y0, 3.2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      } else if (opt.pattern === 'lines') {
+        ctx.strokeStyle = light ? 'rgba(0,0,0,.05)' : 'rgba(255,255,255,.09)';
+        ctx.lineWidth = 2;
+        for (var i = -H; i < W; i += 38) {
+          ctx.beginPath();
+          ctx.moveTo(i, H);
+          ctx.lineTo(i + H, 0);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    var scrimPct = 0;
+    if (usedPhoto) {
+      var raw = opt.scrim;
+      if (raw === undefined || raw === null) raw = (state && state.image ? state.image.scrim : 65);
+      scrimPct = Math.max(0, Math.min(85, Number(raw) || 0));
+      if (scrimPct > 0) {
+        var a0 = Math.min(0.93, (scrimPct / 100) * 1.38);
+        var a1 = Math.min(0.93, (scrimPct / 100) * 0.95);
+        var sg = ctx.createLinearGradient(0, 0, W * 0.72, H);
+        sg.addColorStop(0, 'rgba(8,18,14,' + a0.toFixed(3) + ')');
+        sg.addColorStop(1, 'rgba(8,18,14,' + a1.toFixed(3) + ')');
+        ctx.fillStyle = sg;
+        ctx.fillRect(0, 0, W, H);
+      }
+      // 사진 위에서는 글자는 힘상 황색으로 고정 (테마 대신)
+      th = { bg1: '#000000', bg2: '#000000', ink: '#ffffff', sub: 'rgba(255,255,255,.93)',
+             badgeBg: '#ffffff', badgeInk: '#0b3d29', bar: '#ffffff' };
+      light = false;
+    }
+
+    function setTextShadow(on) {
+      if (!on) {
+        ctx.shadowColor = 'transparent';
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetY = 0;
+        return;
+      }
+      ctx.shadowColor = 'rgba(0,0,0,' + (0.22 + scrimPct / 220).toFixed(3) + ')';
+      ctx.shadowBlur = Math.round((kind === 'thumb' ? 26 : 18) * (1 - scrimPct / 150));
+      ctx.shadowOffsetY = 2;
+    }
 
     var pad = kind === 'thumb' ? 92 : 76;
     var scale = (opt.size || 100) / 100;
@@ -913,6 +968,7 @@
     var y = pad;
 
     var badge = (opt.badge || '').trim();
+    setTextShadow(false);
     if (badge) {
       var bSize = Math.round((kind === 'thumb' ? 32 : 28) * scale);
       ctx.font = fontStr(800, bSize);
@@ -960,12 +1016,14 @@
     ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = th.ink;
     ctx.font = fontStr(900, tSize);
+    setTextShadow(usedPhoto);
     var ty = startY + tSize * 0.86;
     for (var li = 0; li < lines.length; li++) {
       ctx.fillText(lines[li], tx, ty);
       ty += lineH;
     }
 
+    setTextShadow(false);
     var barW = Math.round(W * 0.13);
     var barY = ty - lineH + gapAfterTitle;
     var barX = center ? (W - barW) / 2 : pad;
@@ -977,6 +1035,7 @@
     if (subLines.length) {
       ctx.font = fontStr(600, sSize);
       ctx.fillStyle = th.sub;
+      setTextShadow(usedPhoto);
       for (var sj = 0; sj < subLines.length; sj++) {
         ctx.fillText(subLines[sj], tx, ty);
         ty += Math.round(sSize * 1.5);
@@ -990,7 +1049,9 @@
       ctx.fillStyle = th.sub;
       ctx.globalAlpha = 0.85;
       ctx.textAlign = 'right';
+      setTextShadow(usedPhoto);
       ctx.fillText(wm, W - pad, H - pad + 6);
+      setTextShadow(false);
       ctx.globalAlpha = 1;
     }
   }
@@ -999,7 +1060,8 @@
     var o = {
       title: state.image.title, badge: state.image.badge, sub: state.image.sub,
       theme: state.image.theme, size: state.image.size, align: state.image.align,
-      pattern: state.image.pattern, watermark: state.image.watermark
+      pattern: state.image.pattern, watermark: state.image.watermark,
+      scrim: state.image.scrim
     };
     if (extra) { for (var k in extra) { if (Object.prototype.hasOwnProperty.call(extra, k)) o[k] = extra[k]; } }
     return o;
@@ -1014,8 +1076,14 @@
     if ($('inpImgBadge')) $('inpImgBadge').value = img.badge;
     if ($('inpImgSub')) $('inpImgSub').value = img.sub;
     if ($('inpAuthor2')) $('inpAuthor2').value = img.watermark;
+    if ($('inpImgPrompt') && !String($('inpImgPrompt').value || '').trim()) {
+      var p = img.prompt || defaultImagePrompt();
+      img.prompt = p;
+      $('inpImgPrompt').value = p;
+    }
     renderSwatches();
     syncImageControls();
+    updatePhotoState();
   }
 
   function syncImageControls() {
@@ -1069,11 +1137,93 @@
     }
   }
 
+  function todayKey() {
+    var d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+
+  function mainImageName() {
+    return (state.image.kind === 'thumb' ? '썸네일_' : '카드_') + slug(state.image.title || state.topic) + '.png';
+  }
+
+  function canvasDataUrl(cv) {
+    if (!cv) return '';
+    try { return cv.toDataURL('image/png'); } catch (e) { return ''; }
+  }
+
+  function showSavePath(dir) {
+    if (!dir) return;
+    lastSavedDir = dir;
+    var box = $('savePathBox');
+    if (!box) return;
+    box.classList.remove('hidden');
+    if ($('savePathText')) $('savePathText').textContent = dir + '/';
+  }
+
+  // 서버가 saved_images/{날짜}/ 폴더에 직접 쑾니다 → 브라우저가 다운로드를 막아도 파일은 남습니다
+  function saveToFolder(images, label) {
+    var items = (images || []).filter(function (x) { return x && x.dataUrl; });
+    if (!items.length) return Promise.resolve(null);
+    return apiPost('/api/save_images', { folder: todayKey(), images: items }).then(function (res) {
+      if (res && res.ok) {
+        showSavePath(res.dir);
+        var msg = (label || '저장') + ' 완료 · ' + res.dir + '/ 에 ' + res.count + '장 저장';
+        if ($('imgStatus')) $('imgStatus').textContent = msg;
+        toast(msg);
+        return res;
+      }
+      toast((res && res.error) || '폴더 저장에 실패했습니다.', true);
+      return null;
+    }).catch(function (e) {
+      toast('폴더 저장 실패: ' + (e.message || '서버 연결 오류') + ' — [이미지 크게 열기]로 저장할 수 있습니다.', true);
+      return null;
+    });
+  }
+
+  function saveOneCard(cv, name) {
+    downloadCanvas(cv, name);
+    var url = canvasDataUrl(cv);
+    if (url) saveToFolder([{ name: name, dataUrl: url }], '카드 저장');
+  }
+
+  function revealFolder() {
+    var dir = String(lastSavedDir || '').replace(/^saved_images\//, '') || todayKey();
+    apiPost('/api/reveal_images', { dir: dir }).then(function (res) {
+      if (res && res.ok) { toast('저장 폴더를 열었습니다: ' + res.dir); return; }
+      toast((res && res.error) || ('폴더 경로: ' + ((res && res.absDir) || '')), true);
+    }).catch(function (e) { toast(e.message || '폴더를 열지 못했습니다.', true); });
+  }
+
+  // 브라우저가 저장을 막을 때를 위한 마지막 수단: 이미지를 화면에 크게 띄워 우클릭 저장
+  function openImageBig() {
+    var cv = document.createElement('canvas');
+    drawCard(cv, imageOpt(), state.image.kind);
+    var url = canvasDataUrl(cv);
+    if (!url) { toast('이미지를 만들지 못했습니다.', true); return; }
+    var box = $('saveFallback');
+    if ($('fallbackImg')) $('fallbackImg').src = url;
+    if (box) box.classList.remove('hidden');
+    var a = $('btnFallbackOpen');
+    if (a) { a.href = url; a.setAttribute('download', mainImageName()); }
+    if (cv.toBlob) {
+      cv.toBlob(function (blob) {
+        if (!blob) return;
+        var bUrl = null;
+        try { bUrl = URL.createObjectURL(blob); } catch (e) { bUrl = null; }
+        if (!bUrl) return;
+        var w = null;
+        try { w = window.open(bUrl, '_blank'); } catch (e) { w = null; }
+        if (!w) toast('새 창이 막혔습니다. 아래 미리보기 이미지를 우클릭해 저장하세요.');
+      }, 'image/png');
+    }
+  }
+
   function downloadMain() {
     var cv = $('canvasMain');
-    var name = (state.image.kind === 'thumb' ? '썸네일_' : '카드_') + slug(state.image.title || state.topic) + '.png';
+    var name = mainImageName();
     downloadCanvas(cv, name);
-    toast('PNG 저장을 시작했습니다.');
+    var url = canvasDataUrl(cv);
+    if (url) saveToFolder([{ name: name, dataUrl: url }], 'PNG 저장');
   }
 
   function makeCards(force) {
@@ -1123,7 +1273,7 @@
       var save = el('button', 'btn soft small', '저장');
       save.type = 'button';
       save.onclick = function () {
-        downloadCanvas(cv, '카드' + (i + 1) + '_' + slug(c.title) + '.png');
+        saveOneCard(cv, '카드' + (i + 1) + '_' + slug(c.title) + '.png');
       };
       cap.appendChild(save);
       wrap.appendChild(cap);
@@ -1132,19 +1282,40 @@
   }
 
   function downloadAllCards() {
-    var cvs = $('cardGrid').querySelectorAll('canvas');
+    var grid = $('cardGrid');
+    var cvs = grid ? grid.querySelectorAll('canvas') : [];
     if (!cvs.length) { toast('먼저 소제목 카드를 만들어 주세요.', true); return; }
-    downloadMain();
-    var i = 0;
-    (function step() {
-      if (i >= cvs.length) {
-        toast('저장을 요청했습니다. 브라우저가 여러 장을 막으면 한 장씩 저장해 주세요.', false);
+    var mainCv = $('canvasMain');
+    var items = [];
+    var mainUrl = canvasDataUrl(mainCv);
+    if (mainUrl) items.push({ name: mainImageName(), dataUrl: mainUrl });
+    for (var i = 0; i < cvs.length; i++) {
+      var url = canvasDataUrl(cvs[i]);
+      if (!url) continue;
+      var cardTitle = state.image.cards[i] ? state.image.cards[i].title : '';
+      items.push({ name: '카드' + (i + 1) + '_' + slug(cardTitle) + '.png', dataUrl: url });
+    }
+    if (!items.length) { toast('저장할 이미지를 만들지 못했습니다.', true); return; }
+    if ($('cardsStatus')) $('cardsStatus').textContent = '저장 중… (' + items.length + '장)';
+    // 1) 서버 폴더에 먼저 전부 저장 (브라우저가 막아도 확실)
+    saveToFolder(items, '전체 PNG 저장').then(function (res) {
+      if (res) {
+        if ($('cardsStatus')) $('cardsStatus').textContent = (items.length - 1) + '장 + 대표 썸네일을 ' + res.dir + '/ 에 저장했습니다.';
+        // 대표 썸네일 1장은 평소처럼 다운로드 폴더에도 넣어 봅니다
+        if (mainCv) downloadCanvas(mainCv, mainImageName());
         return;
       }
-      downloadCanvas(cvs[i], '카드' + (i + 1) + '_' + slug(state.image.cards[i] ? state.image.cards[i].title : '') + '.png');
-      i += 1;
-      setTimeout(step, 700);
-    })();
+      // 2) 폴더 저장이 안 되면 예전처럼 한 장씩 브라우저 다운로드를 시도
+      if (mainCv) downloadCanvas(mainCv, mainImageName());
+      var k = 0;
+      (function step() {
+        if (k >= cvs.length) return;
+        var t = state.image.cards[k] ? state.image.cards[k].title : '';
+        downloadCanvas(cvs[k], '카드' + (k + 1) + '_' + slug(t) + '.png');
+        k += 1;
+        setTimeout(step, 600);
+      })();
+    });
   }
 
   function applyToAllCards() {
@@ -1161,6 +1332,111 @@
     renderCardGrid();
     saveLater();
     toast('소제목 카드에 적용했습니다.');
+  }
+
+  // ------------------------------------------------------------------ step 5-1: 사진·AI 이미지
+  function defaultImagePrompt() {
+    var base = (state.image.title || state.title || state.topic || '').trim();
+    if (base.length > 60) base = base.slice(0, 60);
+    if (!base) {
+      return '정부지원금 안내 블로그 썸네일 배경 사진, 밝고 따뜻한 자연광, 여백이 넓은 단순한 구도, 글자를 올려도 읽기 쉬운 배경';
+    }
+    return base + ' — 밝고 따뜻한 자연광, 여백이 넓은 단순한 사진 배경, 글자를 올려도 읽기 쉬운 구도';
+  }
+
+  function updatePhotoState() {
+    var s = $('photoState');
+    if (s) {
+      s.textContent = bgPhoto
+        ? ('배경: 사진' + (bgPhoto.name ? ' (' + bgPhoto.name + ')' : ''))
+        : '배경: 색 테마';
+    }
+    var row = $('scrimRow');
+    if (row) row.classList.toggle('hidden', !bgPhoto);
+    var v = state.image.scrim == null ? 65 : state.image.scrim;
+    if ($('rngScrim')) $('rngScrim').value = String(v);
+    if ($('outScrim')) $('outScrim').textContent = v + '%';
+  }
+
+  function redrawAll() {
+    drawMain();
+    renderCardGrid();
+  }
+
+  function setPhotoFromDataUrl(dataUrl, name, note) {
+    if (!dataUrl) return;
+    var img = new Image();
+    img.onload = function () {
+      bgPhoto = { img: img, name: name || '사진', dataUrl: dataUrl };
+      redrawAll();
+      updatePhotoState();
+      if ($('aiImageStatus')) {
+        $('aiImageStatus').textContent = note || '배경 사진을 넣었습니다. [사진 어둡게]로 글자 가독성을 맞춰 보세요.';
+      }
+      toast(note || '배경 사진을 넣었습니다. [⬇ PNG 저장]을 누르면 saved_images 폴더에도 저장됩니다.');
+    };
+    img.onerror = function () {
+      toast('사진을 열지 못했습니다. JPG·PNG 파일로 다시 시도해 주세요.', true);
+    };
+    img.src = dataUrl;
+  }
+
+  function setPhotoFromFile(file) {
+    if (!file) return;
+    if (!/^image\//.test(file.type || '')) { toast('이미지 파일만 넣을 수 있습니다.', true); return; }
+    if (file.size > 25 * 1024 * 1024) { toast('사진이 너무 큽니다(25MB까지). 줄여서 다시 넣어 주세요.', true); return; }
+    var reader = new FileReader();
+    reader.onload = function () { setPhotoFromDataUrl(String(reader.result || ''), file.name); };
+    reader.onerror = function () { toast('사진을 읽지 못했습니다.', true); };
+    reader.readAsDataURL(file);
+  }
+
+  function clearPhoto() {
+    bgPhoto = null;
+    redrawAll();
+    updatePhotoState();
+    if ($('aiImageStatus')) $('aiImageStatus').textContent = '단색·그라데이션 배경으로 돌아갔습니다.';
+    toast('배경 사진을 지웠습니다.');
+  }
+
+  function aiImage() {
+    var prompt = ($('inpImgPrompt') ? $('inpImgPrompt').value : '').trim();
+    if (!prompt) { toast('AI 이미지 설명을 먼저 적어 주세요.', true); return; }
+    var provider = settings.provider;
+    if (provider === 'none' && !fileKey) {
+      var help = '지금은 템플릿 모드입니다. ⚙ 설정에서 Gemini·OpenAI 키를 넣거나 [🖼️ 내 사진 불러오기]로 사진을 넣어 주세요.';
+      if ($('aiImageStatus')) $('aiImageStatus').textContent = help;
+      toast(help, true);
+      return;
+    }
+    state.image.prompt = prompt;
+    saveLater();
+    var btn = $('btnAiImage');
+    busy(btn, true, ' 만드는 중');
+    if ($('aiImageStatus')) $('aiImageStatus').textContent = 'AI가 사진을 만드는 중입니다. 보통 10~60초 걸립니다…';
+    apiPost('/api/image', {
+      prompt: prompt,
+      kind: state.image.kind,
+      provider: provider === 'none' ? '' : provider,
+      apiKey: settings.keys[provider] || '',
+      model: settings.models[provider] || ''
+    }).then(function (res) {
+      busy(btn, false);
+      if (res && res.ok && res.dataUrl) {
+        var label = 'AI_' + (res.model || provider);
+        setPhotoFromDataUrl(res.dataUrl, label,
+          'AI 이미지 완료 (' + (res.model || provider) + ') · [⬇ PNG 저장]으로 저장하세요.');
+        return;
+      }
+      var msg = (res && res.error) || '이미지를 만들지 못했습니다.';
+      if ($('aiImageStatus')) $('aiImageStatus').textContent = msg;
+      toast(msg, true);
+    }).catch(function (e) {
+      busy(btn, false);
+      var m = e.message || 'AI 이미지 생성에 실패했습니다.';
+      if ($('aiImageStatus')) $('aiImageStatus').textContent = m;
+      toast(m, true);
+    });
   }
 
   // ------------------------------------------------------------------ step 6: 미리보기
@@ -1522,7 +1798,73 @@
     $('btnDownload').onclick = downloadMain;
     $('btnMakeCards').onclick = function () { makeCards(); };
     $('btnDownloadAll').onclick = downloadAllCards;
+    $('btnDownloadAll2').onclick = downloadAllCards;
     $('btnApplyAll').onclick = applyToAllCards;
+    $('btnRevealFolder').onclick = revealFolder;
+    $('btnRevealFolder2').onclick = revealFolder;
+    $('btnOpenImage').onclick = openImageBig;
+    $('btnClearPhoto').onclick = clearPhoto;
+    $('btnAiImage').onclick = aiImage;
+    $('btnPromptFromTitle').onclick = function () {
+      var v = defaultImagePrompt();
+      $('inpImgPrompt').value = v;
+      state.image.prompt = v;
+      saveLater();
+      toast('제목으로 설명을 채웠습니다. 마음대로 고쳐도 됩니다.');
+    };
+    $('inpImgPrompt').addEventListener('input', function () { state.image.prompt = this.value; saveLater(); });
+    $('rngScrim').addEventListener('input', function () {
+      state.image.scrim = Number(this.value);
+      if ($('outScrim')) $('outScrim').textContent = this.value + '%';
+      redrawAll();
+      saveLater();
+    });
+    $('btnPickPhoto').onclick = function (e) {
+      if (e) e.stopPropagation();
+      $('inpPhotoFile').click();
+    };
+    $('dropZone').onclick = function (e) {
+      var t = e && e.target;
+      if (t && (t.id === 'btnPickPhoto' || (t.closest && t.closest('#btnPickPhoto')))) return;
+      $('inpPhotoFile').click();
+    };
+    $('inpPhotoFile').addEventListener('change', function () {
+      if (this.files && this.files[0]) setPhotoFromFile(this.files[0]);
+      this.value = '';
+    });
+    $('btnFallbackClose').onclick = function () { $('saveFallback').classList.add('hidden'); };
+
+    // 사진 끌어다 놓기
+    function bindDrop(zone) {
+      if (!zone) return;
+      ['dragenter', 'dragover'].forEach(function (ev) {
+        zone.addEventListener(ev, function (e) {
+          e.preventDefault();
+          if (e.stopPropagation) e.stopPropagation();
+          zone.classList.add('over');
+        });
+      });
+      ['dragleave', 'dragend'].forEach(function (ev) {
+        zone.addEventListener(ev, function () { zone.classList.remove('over'); });
+      });
+      zone.addEventListener('drop', function (e) {
+        e.preventDefault();
+        if (e.stopPropagation) e.stopPropagation();
+        zone.classList.remove('over');
+        var dt = e.dataTransfer;
+        if (!dt) return;
+        var f = (dt.files && dt.files[0]) || null;
+        if (!f) {
+          toast('파일이 아니라 링크가 들어왔습니다. 사진 파일을 저장한 뒤 [내 사진 불러오기]로 넣어 주세요.', true);
+          return;
+        }
+        setPhotoFromFile(f);
+      });
+    }
+    bindDrop($('dropZone'));
+    bindDrop(document.querySelector('.preview-stage'));
+    window.addEventListener('dragover', function (e) { e.preventDefault(); });
+    window.addEventListener('drop', function (e) { e.preventDefault(); });
 
     // step 6
     $('btnCopyTitle').onclick = copyTitle;
@@ -1576,6 +1918,8 @@
     $('inpImgBadge').value = state.image.badge || '';
     $('inpImgSub').value = state.image.sub || '';
     $('inpAuthor2').value = state.image.watermark || '';
+    if ($('inpImgPrompt')) $('inpImgPrompt').value = state.image.prompt || defaultImagePrompt();
+    updatePhotoState();
     renderSuggestions();
     renderPicked();
     if (state.competition) renderCompetition();
