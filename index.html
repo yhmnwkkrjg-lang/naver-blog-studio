@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>네이버 블로그 AI 스튜디오</title>
+<link rel="stylesheet" href="/static/styles.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2303c75a'/%3E%3Ctext x='32' y='44' font-size='34' text-anchor='middle' fill='white' font-family='sans-serif'%3E%E2%9C%8E%3C/text%3E%3C/svg%3E">
+</head>
+<body>
+
+<header class="app-header">
+  <div class="brand">
+    <div class="logo">✎</div>
+    <div>
+      <h1>네이버 블로그 AI 스튜디오</h1>
+      <p>① 주제 → ② 기획 → ③ 제목 → ④ 원고 → ⑤ 이미지 → ⑥ 미리보기</p>
+    </div>
+  </div>
+  <div class="header-actions">
+    <span class="badge safe" title="네이버 로그인·자동 발행을 하지 않습니다. 복사해서 직접 붙여넣는 방식입니다.">네이버 로그인 없음</span>
+    <span class="badge tpl" id="badgeMode">템플릿 모드</span>
+    <button class="btn ghost small" id="btnSettings">⚙ 설정</button>
+    <button class="btn ghost small" id="btnReset" title="작성 중인 내용을 모두 지우고 1단계로">↺ 새로 시작</button>
+  </div>
+</header>
+
+<nav class="stepper" id="stepper">
+  <button class="step active" data-step="1"><span class="num">1</span><span class="label">주제</span></button>
+  <button class="step" data-step="2"><span class="num">2</span><span class="label">기획안</span></button>
+  <button class="step" data-step="3"><span class="num">3</span><span class="label">제목</span></button>
+  <button class="step" data-step="4"><span class="num">4</span><span class="label">원고·태그</span></button>
+  <button class="step" data-step="5"><span class="num">5</span><span class="label">이미지</span></button>
+  <button class="step" data-step="6"><span class="num">6</span><span class="label">미리보기</span></button>
+</nav>
+
+<main>
+
+  <!-- ============================================ STEP 1 -->
+  <section class="panel active" data-panel="1">
+    <div class="card">
+      <h2>1. 어떤 주제로 쓸까요?</h2>
+      <p class="lead">주제를 한 줄로 적고, 아래에서 키워드를 확인하세요. 검색형과 홈판형을 같이 노리는 주제가 좋습니다.</p>
+      <label class="field" for="inpTopic">주제</label>
+      <input type="text" id="inpTopic" placeholder="예: 2026 청년 적금 지원금 신청 조건과 금액" autocomplete="off">
+      <div class="inline-hint">팁: “무엇이 + 얼마 + 어떻게”가 들어가면 검색에 걸리고, 숫자·궁금증이 있으면 홈판에서 읽힙니다.</div>
+      <div class="grid-3 mt16">
+        <div>
+          <label class="field" for="selCategory">카테고리</label>
+          <select id="selCategory">
+            <option>정부지원금·복지</option>
+            <option>소상공인·정책자금</option>
+            <option>세금환급·절세</option>
+            <option>실전 금융·재테크</option>
+            <option>기타</option>
+          </select>
+        </div>
+        <div>
+          <label class="field" for="selTarget">타깃 독자</label>
+          <select id="selTarget">
+            <option>40~60대</option>
+            <option>20~30대</option>
+            <option>소상공인·자영업자</option>
+            <option>전체</option>
+          </select>
+        </div>
+        <div>
+          <label class="field" for="selTone">말투</label>
+          <select id="selTone">
+            <option>담백한 정보형</option>
+            <option>친근한 설명형</option>
+            <option>단호한 정리형</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="kw-head">
+        <h3>키워드 조사 <span class="muted small">· 네이버 공개 자동완성 + 블로그 검색 수</span></h3>
+        <span class="small muted" id="kwStatus"></span>
+      </div>
+      <div class="row mt10">
+        <input class="grow" type="text" id="inpKeyword" placeholder="예: 청년 적금" autocomplete="off">
+        <button class="btn soft" id="btnKeywords">키워드 찾기</button>
+      </div>
+      <div class="chips" id="kwSuggest"></div>
+      <label class="field mt10">선택한 키워드 <span class="muted tiny">(클릭해서 빼기)</span></label>
+      <div class="chips" id="kwPicked"><span class="muted small">아직 없습니다. 위 추천 키워드를 눌러 담아 주세요.</span></div>
+      <div class="row mt10">
+        <button class="btn ghost" id="btnBench">경쟁 글 구조 분석</button>
+        <label class="row small muted" style="gap:6px">
+          <input type="checkbox" id="chkUseBench"> 원고 목표에 반영
+        </label>
+        <span class="small muted" id="benchStatus"></span>
+      </div>
+      <div class="bench hidden" id="benchBox"></div>
+    </div>
+  </section>
+
+  <!-- ============================================ STEP 2 -->
+  <section class="panel" data-panel="2">
+    <div class="card">
+      <h2>2. 어떤 방향으로 쓸까요?</h2>
+      <p class="lead">원하는 각도나 꼭 들어갈 내용을 적어 주세요. 비워 두면 AI가 서로 다른 각도 3개를 제안합니다.</p>
+      <label class="field" for="inpDirection">방향·요청 (선택)</label>
+      <textarea id="inpDirection" rows="3" placeholder="예: 40~60대가 자녀 대신 확인하는 관점. 숫자와 마감일을 앞쪽에. 실제 경험담은 넣지 말 것."></textarea>
+      <div class="row mt16">
+        <button class="btn" id="btnPlans">기획안 3개 만들기</button>
+        <span class="small muted" id="planStatus"></span>
+        <button class="btn link hidden" id="btnPlanPrompt">프롬프트 복사</button>
+      </div>
+    </div>
+    <div class="card">
+      <h3>기획안 <span class="muted small">· 하나를 고르면 제목 단계로 이어집니다</span></h3>
+      <div class="plans" id="planList">
+        <div class="empty" style="grid-column:1/-1">위 버튼을 누르면 기획안 3개가 여기에 나옵니다.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================ STEP 3 -->
+  <section class="panel" data-panel="3">
+    <div class="card">
+      <h2>3. 제목을 고르세요</h2>
+      <p class="lead">25~35자가 모바일에서 가장 잘 보입니다. ‘총정리’ 같은 낚시 표현은 넣지 않습니다.</p>
+      <div class="row">
+        <button class="btn" id="btnTitles">제목 5개 만들기</button>
+        <button class="btn ghost" id="btnTitlePrompt">프롬프트 복사</button>
+        <span class="small muted" id="titleStatus"></span>
+      </div>
+      <div class="title-list mt16" id="titleList">
+        <div class="empty">제목 후보가 여기에 나옵니다.</div>
+      </div>
+    </div>
+    <div class="card tight">
+      <label class="field" for="inpTitle">직접 쓰거나 고친 제목</label>
+      <input type="text" id="inpTitle" placeholder="선택한 제목이 여기로 들어옵니다. 직접 고쳐도 됩니다." autocomplete="off">
+      <div class="row mt8">
+        <span class="counter" id="titleCount">0자</span>
+        <span class="small muted">권장 25~35자 · 40자부터는 모바일에서 잘립니다</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================ STEP 4 -->
+  <section class="panel" data-panel="4">
+    <div class="card">
+      <div class="editor-head">
+        <div>
+          <h2 style="margin:0">4. 원고와 태그</h2>
+          <p class="lead" style="margin:4px 0 0">한 문장 한 줄, 소제목은 <b>## </b>로 시작, 인용은 <b>&gt; </b>로 시작합니다.</p>
+        </div>
+        <div class="row">
+          <button class="btn ghost small" id="btnWritePrompt">프롬프트 복사</button>
+          <button class="btn" id="btnWrite">원고 쓰기</button>
+        </div>
+      </div>
+      <div class="small muted mb8" id="editorStatus"></div>
+      <div class="editor-wrap">
+        <div class="editor">
+          <textarea id="bodyText" spellcheck="false" placeholder="## 소제목&#10;한 문장.&#10;한 문장.&#10;&#10;> 핵심 조건 한 줄&#10;&#10;## 다음 소제목&#10;..."></textarea>
+        </div>
+        <div class="side-stats">
+          <div class="stat" id="statChars"><span>공백 제외</span><b>0</b></div>
+          <div class="progress"><i id="charsBar" style="width:0%"></i></div>
+          <div class="stat" id="statTotal"><span>전체 글자</span><b>0</b></div>
+          <div class="stat" id="statLines"><span>줄 수</span><b>0</b></div>
+          <div class="stat" id="statSubs"><span>소제목</span><b>0</b></div>
+          <div class="stat" id="statTags"><span>태그</span><b>0</b></div>
+        </div>
+      </div>
+      <div class="row mt16">
+        <button class="btn soft small" id="btnCopyBody">본문 복사</button>
+        <button class="btn ghost small" id="btnCopyRich">본문 복사(서식)</button>
+        <input class="grow" type="text" id="inpInstruction" placeholder="다듬기 요청 (예: 첫 문단을 더 짧게, 숫자 강조)" style="max-width:320px">
+        <button class="btn ghost small" id="btnRevise">다듬기</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="kw-head">
+        <h3>태그 <span class="muted small">· 10개 권장 · 하나씩 복사됩니다</span></h3>
+        <button class="btn ghost small" id="btnCopyTags">태그 전체 복사</button>
+      </div>
+      <div class="tag-editor" id="tagEditor"><span class="muted small">원고를 쓰면 태그 10개가 함께 나옵니다.</span></div>
+      <div class="row mt10">
+        <input class="grow" type="text" id="inpTag" placeholder="태그 추가 후 Enter (예: 청년적금)" style="max-width:260px">
+        <button class="btn ghost small" id="btnAddTag">추가</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================ STEP 5 -->
+  <section class="panel" data-panel="5">
+    <div class="card">
+      <h2>5. 카드 이미지 만들기</h2>
+      <p class="lead">브라우저에서 바로 그려서 PNG로 저장합니다. 설치할 프로그램이 없습니다. 1번 이미지가 대표 썸네일이 됩니다.</p>
+      <div class="img-layout">
+        <div class="img-controls">
+          <div class="tabs">
+            <button class="active" data-kind="thumb" id="btnKindThumb">1:1 썸네일</button>
+            <button data-kind="card" id="btnKindCard">16:9 본문 카드</button>
+          </div>
+          <div>
+            <label class="field" for="inpImgTitle">제목</label>
+            <textarea id="inpImgTitle" rows="2" placeholder="카드에 크게 들어갈 문구"></textarea>
+          </div>
+          <div>
+            <label class="field" for="inpImgBadge">배지 (작은 라벨)</label>
+            <input type="text" id="inpImgBadge" placeholder="예: 2026 정부지원금">
+          </div>
+          <div>
+            <label class="field" for="inpImgSub">부제 (선택)</label>
+            <input type="text" id="inpImgSub" placeholder="예: 조건·금액·신청기간 한 번에">
+          </div>
+          <div>
+            <label class="field">색 테마</label>
+            <div class="swatches" id="imgSwatches"></div>
+          </div>
+          <div>
+            <label class="field">글자 크기</label>
+            <div class="range-row">
+              <input type="range" id="rngSize" min="70" max="130" value="100" step="5">
+              <output id="outSize">100%</output>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label class="field" for="selAlign">정렬</label>
+              <select id="selAlign"><option value="left">왼쪽</option><option value="center">가운데</option></select>
+            </div>
+            <div>
+              <label class="field" for="selPattern">배경 무늬</label>
+              <select id="selPattern"><option value="dots">도트</option><option value="lines">사선</option><option value="none">없음</option></select>
+            </div>
+          </div>
+          <div>
+            <label class="field" for="inpAuthor2">워터마크 (작게)</label>
+            <input type="text" id="inpAuthor2" placeholder="오늘의 지원금 연구소">
+          </div>
+          <div class="row">
+            <button class="btn" id="btnDownload">⬇ PNG 저장</button>
+            <button class="btn ghost small" id="btnApplyAll">전체 카드에 적용</button>
+          </div>
+          <div class="small muted" id="imgStatus"></div>
+        </div>
+        <div>
+          <div class="preview-stage">
+            <canvas id="canvasMain" width="1080" height="1080"></canvas>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="kw-head">
+        <h3>소제목 카드 <span class="muted small">· 원고의 소제목마다 1장</span></h3>
+        <div class="row">
+          <button class="btn ghost small" id="btnMakeCards">소제목 카드 만들기</button>
+          <button class="btn soft small" id="btnDownloadAll">전체 PNG 저장</button>
+        </div>
+      </div>
+      <div class="small muted mt8" id="cardsStatus">원고를 먼저 쓰면 소제목이 자동으로 들어갑니다.</div>
+      <div class="cards-grid" id="cardGrid"></div>
+    </div>
+  </section>
+
+  <!-- ============================================ STEP 6 -->
+  <section class="panel" data-panel="6">
+    <div class="card tight">
+      <div class="pv-toolbar">
+        <button class="btn small" id="btnCopyTitle">제목 복사</button>
+        <button class="btn soft small" id="btnCopyBodyText">본문 복사</button>
+        <button class="btn ghost small" id="btnCopyBodyHtml">본문 복사(서식)</button>
+        <button class="btn ghost small" id="btnCopyAll">제목+본문+태그 복사</button>
+        <span class="grow"></span>
+        <button class="btn ghost small" id="btnRefreshPreview">↻ 미리보기 새로고침</button>
+      </div>
+      <div class="pv-wrap">
+        <div class="naver-frame">
+          <div class="nv-cat" id="pvCat">정부지원금·복지</div>
+          <h1 class="nv-title" id="pvTitle">제목이 여기에 표시됩니다</h1>
+          <div class="nv-meta">
+            <span class="nv-avatar" id="pvAvatar">챨</span>
+            <span id="pvAuthor">챨챨이</span>
+            <span>·</span>
+            <span id="pvDate"></span>
+          </div>
+          <div class="nv-thumb hidden" id="pvThumbWrap"><img id="pvThumb" alt="대표 썸네일"></div>
+          <div class="nv-body" id="pvBody">
+            <p class="muted">원고를 쓰면 네이버 블로그 모양으로 여기에 표시됩니다.</p>
+          </div>
+          <div class="nv-tags" id="pvTags"></div>
+        </div>
+        <div>
+          <div class="card tight" style="margin:0 0 14px">
+            <h3 style="margin-bottom:8px">발행 전 체크</h3>
+            <div class="checklist" id="checklist"></div>
+          </div>
+          <div class="card tight" style="margin:0 0 14px">
+            <h3 style="margin-bottom:8px">붙여넣기 순서</h3>
+            <ol class="small" style="margin:0; padding-left:18px; color:var(--ink-2); line-height:1.8">
+              <li>제목 복사 → 네이버 글쓰기 제목칸</li>
+              <li>본문 복사(서식) → 본문에 붙여넣기</li>
+              <li>대표 이미지 1장 + 소제목 이미지 저장 후 업로드</li>
+              <li>태그 하나씩 복사 → 태그 입력칸</li>
+              <li>카테고리 선택 후 발행 (앱은 발행하지 않습니다)</li>
+            </ol>
+          </div>
+          <div class="notice info">
+            <span>ⓘ</span>
+            <span>이 앱은 <b>네이버 로그인·자동 발행을 하지 않습니다.</b> 글은 언제나 직접 확인하고 붙여넣으세요.</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="app-footer">
+  <button class="btn ghost" id="btnPrev">← 이전</button>
+  <div class="hint" id="stepHint">주제를 입력하고 다음을 누르세요.</div>
+  <button class="btn" id="btnNext">다음 →</button>
+</footer>
+
+<!-- ============================================ settings drawer -->
+<div class="scrim" id="scrim"></div>
+<aside class="drawer" id="drawerSettings" aria-hidden="true">
+  <div class="drawer-head">
+    <h2>설정</h2>
+    <button class="icon-btn" id="btnCloseSettings" aria-label="닫기">✕</button>
+  </div>
+  <div class="drawer-body">
+    <label class="field">AI 엔진</label>
+    <div class="seg" id="segProvider">
+      <button data-provider="gemini" class="active">Google Gemini</button>
+      <button data-provider="openai">OpenAI</button>
+      <button data-provider="none">템플릿 모드</button>
+    </div>
+    <div class="inline-hint">템플릿 모드는 키 없이 흐름을 연습하는 모드입니다. 실제 원고는 AI 키를 넣어야 채워집니다.</div>
+
+    <div class="mt16">
+      <label class="field" for="inpApiKey">API 키</label>
+      <div class="row">
+        <input class="grow" type="password" id="inpApiKey" placeholder="AIza... 또는 sk-..." autocomplete="off" spellcheck="false">
+        <button class="btn ghost small" id="btnShowKey" type="button">보기</button>
+      </div>
+      <div class="inline-hint" id="keyState">브라우저(localStorage)에만 저장됩니다.</div>
+    </div>
+
+    <div class="mt16">
+      <label class="field" for="inpModel">모델</label>
+      <input type="text" id="inpModel" placeholder="gemini-2.5-flash / gpt-4o-mini" autocomplete="off" spellcheck="false">
+      <div class="inline-hint">비워 두면 기본값을 씁니다. 모델이 없으면 자동으로 다른 모델을 시도합니다.</div>
+    </div>
+
+    <div class="row mt16">
+      <button class="btn soft small" id="btnPing">연결 확인</button>
+      <button class="btn ghost small" id="btnSaveKey">브라우저에 저장</button>
+      <button class="btn ghost small" id="btnSaveFile">config.json에도 저장</button>
+    </div>
+    <div class="row mt10">
+      <button class="btn link small" id="btnClearKey">키 삭제</button>
+    </div>
+
+    <div class="notice mt16">
+      <span>🔑</span>
+      <span>Gemini 무료 키: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">aistudio.google.com/apikey</a><br>
+      OpenAI 키: <a href="https://platform.openai.com/api-keys" target="_blank" rel="noreferrer">platform.openai.com/api-keys</a></span>
+    </div>
+    <div class="notice info">
+      <span>ⓘ</span>
+      <span>키는 이 컴퓨터의 브라우저 저장소와(원하면) 이 폴더의 config.json에만 남습니다. 서버가 키를 대신 보내 주므로 화면에 다시 표시되지는 않습니다.</span>
+    </div>
+  </div>
+  <div class="drawer-foot">
+    <button class="btn" id="btnDoneSettings">완료</button>
+  </div>
+</aside>
+
+<!-- ============================================ prompt modal -->
+<div class="modal" id="promptModal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3>AI 프롬프트</h3>
+      <button class="icon-btn" id="btnClosePrompt" aria-label="닫기">✕</button>
+    </div>
+    <div class="modal-body">
+      <p class="small muted">키가 없어도 이 프롬프트를 ChatGPT·Gemini에 붙여 넣으면 같은 결과를 받을 수 있습니다. JSON을 그대로 붙여넣으면 앱에 넣을 수 있습니다.</p>
+      <textarea id="promptText" spellcheck="false" readonly></textarea>
+    </div>
+    <div class="modal-foot">
+      <button class="btn ghost" id="btnClosePrompt2">닫기</button>
+      <button class="btn" id="btnCopyPrompt">프롬프트 복사</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
