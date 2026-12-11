@@ -31,7 +31,7 @@ PORT = int(os.environ.get("PORT", "8788"))
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 KST = timezone(timedelta(hours=9))
-APP_VERSION = "1.3"
+APP_VERSION = "1.4"
 REPO_RAW_BASE = "https://raw.githubusercontent.com/yhmnwkkrjg-lang/naver-blog-studio/main"
 
 # 윈도우 콘솔(cp949)에서도 한글 출력이 깨지거나 멈추지 않게
@@ -558,6 +558,479 @@ def benchmark_payload(payload):
     }
 
 
+# ============================================================ 참고 글 링크 심층 분석
+
+NAVER_POST_HOSTS = {"blog.naver.com", "m.blog.naver.com", "www.blog.naver.com"}
+POST_PATH_ID_RE = re.compile(r"^/([0-9A-Za-z_.-]{2,40})/(\d{1,20})/?$")
+BLOG_ID_RE = re.compile(r"^[0-9A-Za-z_.-]{2,40}$")
+LOG_NO_RE = re.compile(r"^\d{1,20}$")
+POST_VIEW_RE = re.compile(r"/PostView\.(naver|nhn)/?$", re.I)
+
+SENT_END_RE = re.compile(r"(?<!\d)[.!?](?!\d)")
+HAEYO_RE = re.compile(r"(요|죠|까|네요|데요|나요|가요|군요|거든요)$")
+HAMNIDA_RE = re.compile(r"(니다|니까|십시오|십니까)$")
+PYEONGSE_RE = re.compile(r"(다|였다|이다|한다|된다|아니다)$")
+
+TONE_LABELS = {"haeyo": "해요체", "hamnida": "합니다체", "pyeongseo": "평서체"}
+
+
+def _num(v):
+    """2327 → '2,327' (숫자가 아니면 그대로)."""
+    try:
+        return format(int(v), ",")
+    except Exception:  # noqa: BLE001
+        return str(v if v is not None else "")
+HOOK_LABELS = {"question": "질문형", "number": "숫자형", "empathy": "공감형", "info": "정보형"}
+
+
+def parse_naver_post_url(raw):
+    """네이버 블로그 글 주소 → (blog_id, log_no).
+
+    허용: blog.naver.com/{id}/{logNo}, m.blog.naver.com/{id}/{logNo},
+          PostView.naver?blogId=...&logNo=...
+    그 밖의 주소는 한국어 안내와 함께 ValueError.
+    """
+    raw = (raw or "").strip()
+    if not raw:
+        raise ValueError("참고할 블로그 글 주소를 넣어 주세요.")
+    if re.match(r"^(javascript|data|file|ftp|vbscript):", raw, re.I):
+        raise ValueError("http로 시작하는 네이버 블로그 글 주소만 넣을 수 있어요.")
+    if not re.match(r"^https?://", raw, re.I):
+        raw = "https://" + raw.lstrip("/")
+    try:
+        parsed = urllib.parse.urlparse(raw)
+        host = (parsed.hostname or "").lower()
+    except Exception:  # noqa: BLE001
+        raise ValueError("주소 형식을 읽지 못했어요. 예: https://blog.naver.com/아이디/1234567890")
+    if host not in NAVER_POST_HOSTS:
+        raise ValueError("네이버 블로그 주소만 넣을 수 있어요. (예: https://blog.naver.com/아이디/글번호)")
+
+    path = parsed.path or "/"
+    blog_id = log_no = ""
+    if POST_VIEW_RE.search(path):
+        qs = urllib.parse.parse_qs(parsed.query)
+        blog_id = (qs.get("blogId") or qs.get("blogIdOrBlogId") or [""])[0]
+        log_no = (qs.get("logNo") or [""])[0]
+        if not (blog_id and log_no):
+            seg = [s for s in path.split("/") if s]
+            if len(seg) >= 3:
+                blog_id, log_no = seg[1], seg[2]
+    else:
+        m = POST_PATH_ID_RE.match(path)
+        if m:
+            blog_id, log_no = m.group(1), m.group(2)
+
+    blog_id = urllib.parse.unquote(blog_id or "").strip()
+    log_no = str(log_no or "").strip()
+    if not blog_id or not log_no:
+        raise ValueError("글 주소에서 아이디와 글 번호를 찾지 못했어요. "
+                         "주소를 다시 확인해 주세요. (예: https://blog.naver.com/아이디/글번호)")
+    if not BLOG_ID_RE.match(blog_id) or not LOG_NO_RE.match(log_no):
+        raise ValueError("글 주소에서 아이디와 글 번호를 찾지 못했어요. 주소를 다시 확인해 주세요.")
+    return blog_id, log_no
+
+
+def _unescape_basic(s):
+    return (str(s or "").replace("&middot;", "·").replace("&quot;", '"')
+            .replace("&#39;", "'").replace("&apos;", "'").replace("&lt;", "<")
+            .replace("&gt;", ">").replace("&nbsp;", " ").replace("&amp;", "&"))
+
+
+def _meta_content(html_text, prop):
+    pats = (
+        r'<meta[^>]+(?:property|name)="%s"[^>]*content="([^"]*)"',
+        r'<meta[^>]+content="([^"]*)"[^>]*(?:property|name)="%s"',
+    )
+    for pat in pats:
+        m = re.search(pat % re.escape(prop), html_text or "", re.I)
+        if m:
+            return _unescape_basic(strip_tags(m.group(1)))
+    return ""
+
+
+def _tone_of(text):
+    """문장 하나의 말투 구분: haeyo / hamnida / pyeongseo / other."""
+    t = _clean_text(text)
+    if not t:
+        return None
+    core = t.rstrip(".!?…\"'”’)]} ").strip()
+    if not core:
+        return None
+    if HAMNIDA_RE.search(core):
+        return "hamnida"
+    if HAEYO_RE.search(core):
+        return "haeyo"
+    if PYEONGSE_RE.search(core):
+        return "pyeongseo"
+    return "other"
+
+
+def _sentence_count(text):
+    t = _clean_text(text)
+    if not t:
+        return 0
+    return max(1, len(SENT_END_RE.findall(t)))
+
+
+def _hook_type(text):
+    t = _clean_text(text)
+    if not t:
+        return "info"
+    core = t.rstrip(".!?…\"'”’)]} ").strip()
+    if "?" in t or re.search(r"(까|나요|가요|을까|인가요|있을까|될까)\??$", core):
+        return "question"
+    # '~하시죠', '~거든요' 처럼 독자 상황을 짚는 말맺음 = 공감형 훅
+    if re.search(r"(시죠|죠|더라고요|거든요|는데요|네요|군요)$", core):
+        return "empathy"
+    if re.search(r"\d", t):
+        return "number"
+    for w in ("모르", "답답", "힘들", "걱정", "놓치", "어렵", "복잡", "헷갈", "궁금",
+              "혹시", "많으시", "아쉽", "불안"):
+        if w in t:
+            return "empathy"
+    return "info"
+
+
+def deep_analyze_html(html, blog_id="", log_no=""):
+    """공개 모바일 글 HTML → 제목·분량·말투·소제목·이미지·도입 방식까지 세어 돌려줍니다."""
+    feed = _Parser()
+    try:
+        feed.feed(html or "")
+    except Exception:  # noqa: BLE001
+        pass
+    root = feed.root
+    state = _extract_state(html or "")
+
+    container = _find(root, lambda n: "se-main-container" in n.cls)
+    if container is None:
+        container = _find(root, lambda n: n.attrs.get("id") == "postViewArea")
+    if container is None:
+        container = _find(root, lambda n: "post-view" in n.cls)
+    if container is None:
+        raise ValueError("글 본문을 읽지 못했어요. 비공개·이웃공개·삭제된 글이거나 "
+                         "네이버가 잠시 막은 것일 수 있습니다.")
+
+    title = _clean_text(str(state.get("title") or ""))
+    title_node = _find(container, lambda n: "se-documentTitle" in n.cls or "se-title-text" in n.cls)
+    if not title:
+        title = _meta_content(html, "og:title")
+    if not title and title_node is not None:
+        title = _clean_text(title_node.text())
+
+    old = "se-main-container" not in container.cls
+    if old:
+        paras = [n for n in _walk(container) if n.tag == "p"]
+    else:
+        paras = [n for n in _walk(container) if n.tag == "p" and "se-text-paragraph" in n.cls]
+
+    quote_nodes = [n for n in _walk(container)
+                   if "se-quotation" in n.cls and "se-component" in n.cls]
+    section_nodes = [n for n in _walk(container)
+                     if "se-sectionTitle" in n.cls and "se-component" in n.cls]
+    heading_nodes = [n for n in _walk(container) if n.tag in ("h1", "h2", "h3", "h4")]
+
+    all_texts, body_texts, subheads = [], [], []
+    for p in paras:
+        if title_node is not None and _inside(p, title_node):
+            continue
+        t = _clean_text(p.text())
+        if not t:
+            continue
+        in_quote = any(_inside(p, q) for q in quote_nodes)
+        big = (not in_quote and len(t) <= 70
+               and any(FS_BIG_RE.search(s.cls) for s in _walk(p) if s.tag == "span"))
+        all_texts.append(t)
+        if big:
+            if t not in subheads:
+                subheads.append(t)
+        elif not in_quote:
+            body_texts.append(t)
+
+    for n in section_nodes + heading_nodes:
+        if title_node is not None and (n is title_node or _inside(n, title_node)):
+            continue
+        t = _clean_text(n.text())
+        if t and len(t) <= 70 and t not in subheads:
+            subheads.append(t)
+    subheads = subheads[:10]
+
+    body = " ".join(all_texts)
+    chars_excl = len(re.sub(r"\s", "", body))
+    chars_incl = len(body)
+    if not all_texts or chars_excl < 50:
+        raise ValueError("글 본문을 읽지 못했어요. 비공개·이웃공개·삭제된 글은 분석할 수 없습니다.")
+
+    # 말투 비율
+    tone_counts = {"haeyo": 0, "hamnida": 0, "pyeongseo": 0}
+    for t in body_texts:
+        kind = _tone_of(t)
+        if kind in tone_counts:
+            tone_counts[kind] += 1
+    tone_total = sum(tone_counts.values())
+    tone_pct = {k: (round(v / tone_total * 100) if tone_total else 0)
+                for k, v in tone_counts.items()}
+    main_tone = max(tone_counts, key=lambda k: tone_counts[k]) if tone_total else "haeyo"
+    tone_mix_text = "%s %d%% · %s %d%% · %s %d%%" % (
+        TONE_LABELS["haeyo"], tone_pct["haeyo"], TONE_LABELS["hamnida"], tone_pct["hamnida"],
+        TONE_LABELS["pyeongseo"], tone_pct["pyeongseo"])
+
+    # 한 문장 한 줄 비율
+    one_line = sum(1 for t in body_texts if _sentence_count(t) <= 1)
+    sentence_ratio = round(one_line / len(body_texts) * 100, 1) if body_texts else 0.0
+    avg_line_chars = round(chars_incl / len(body_texts), 1) if body_texts else 0.0
+
+    hook = _hook_type(body_texts[0] if body_texts else "")
+
+    image_modules = [n for n in _walk(container) if "se-module-image" in n.cls]
+    images = None
+    if image_modules:
+        images = len([n for n in image_modules if "se-module-image-link" not in n.cls]) or len(image_modules)
+
+    captions = []
+    for n in _walk(container):
+        if "se-caption" in n.cls or "se-image-caption" in n.cls:
+            t = _clean_text(n.text())
+            if t and t not in captions:
+                captions.append(t)
+    captions = captions[:6]
+
+    tags = []
+    tn = state.get("tagNames")
+    if isinstance(tn, str) and tn.strip():
+        tags = [t.strip() for t in tn.split(",") if t.strip()]
+    if not tags:
+        kw = _meta_content(html, "keywords")
+        if kw:
+            tags = [t.strip() for t in re.split(r"[,\s]+", kw) if t.strip()]
+
+    nickname = _meta_content(html, "naverblog:nickname") or blog_id
+    blog_name = _meta_content(html, "og:site_name")
+    if "|" in blog_name:
+        blog_name = blog_name.split("|")[-1].strip()
+    post_date = ""
+    m = re.search(r'addDate="(\d{13})"', html or "")
+    if m:
+        try:
+            post_date = datetime.fromtimestamp(int(m.group(1)) / 1000, KST).strftime("%Y-%m-%d")
+        except Exception:  # noqa: BLE001
+            post_date = ""
+    if not post_date:
+        post_date = _meta_content(html, "article:published_time")[:10]
+
+    return {
+        "blogId": blog_id,
+        "logNo": str(log_no),
+        "title": title,
+        "author": nickname,
+        "blogName": blog_name,
+        "postDate": post_date,
+        "charsExcl": chars_excl,
+        "charsIncl": chars_incl,
+        "lineCount": len(all_texts),
+        "bodyLineCount": len(body_texts),
+        "avgLineChars": avg_line_chars,
+        "sentencePerLine": sentence_ratio,
+        "tone": TONE_LABELS[main_tone],
+        "toneMix": tone_pct,
+        "toneMixText": tone_mix_text,
+        "hookStyle": HOOK_LABELS[hook],
+        "hookText": (body_texts[0] if body_texts else "")[:120],
+        "subheads": subheads,
+        "subheadCount": len(subheads),
+        "images": images,
+        "imageCaptions": captions,
+        "quotes": len(quote_nodes),
+        "tags": tags[:15],
+    }
+
+
+SCENE_RULES = [
+    (("아이돌봄", "돌봄", "육아", "출산", "아동", "보육"),
+     "따뜻한 거실에서 아이와 함께 있는 장면(얼굴 대신 뒷모습), 장난감과 그림책", "아이보리·크림"),
+    (("금", "시세", "반지", "환율", "주식", "적금", "예금", "재테크", "대출", "펀드"),
+     "계산기와 동전, 반지가 놓인 나무 책상 위 정물", "골드·딥브라운"),
+    (("부동산", "전세", "월세", "아파트", "집", "청약", "이사"),
+     "햇살 드는 빈 거실의 창가와 열쇠", "웜그레이·화이트"),
+    (("세금", "환급", "연말정산", "절세", "보험", "건강보험"),
+     "서류와 도장, 계산기가 놓인 차분한 사무 책상", "네이비·아이보리"),
+    (("카드", "포인트", "할인", "페이", "혜택", "결제"),
+     "스마트폰과 카드가 놓인 깔끔한 책상, 결제를 마친 듯한 정돈된 화면", "민트·화이트"),
+    (("창업", "소상공인", "자영업", "배달", "가게", "매출"),
+     "작은 가게 카운터와 영수증, 카드 단말기, 따뜻한 조명", "브라운·앰버"),
+    (("건강", "병원", "검진", "운동", "다이어트"),
+     "밝은 병원 로비나 산책로, 깨끗한 화이트 톤", "스카이블루·화이트"),
+    (("여행", "숙소", "항공", "휴가", "캠핑"),
+     "창가 좌석과 지도, 여행 가방", "선셋 오렌지·블루"),
+    (("교육", "학원", "장학", "공부", "자격증"),
+     "책상 위 노트와 연필, 창가의 자연광", "베이지·그린"),
+]
+
+
+def _scene_hint(title, subheads, tags):
+    blob = " ".join([title] + list(subheads or []) + list(tags or []))
+    for keys, scene, palette in SCENE_RULES:
+        if any(k in blob for k in keys):
+            return scene, palette
+    return "노트북과 커피가 놓인 밝은 책상, 창가 자연광", "아이보리·세이지 그린"
+
+
+def _mood_of(tone):
+    if tone == "해요체":
+        return "친근하고 부드러운"
+    if tone == "합니다체":
+        return "차분하고 신뢰감 있는"
+    return "담백하고 정돈된"
+
+
+def _ref_image_prompt(deep, topic):
+    scene, palette = _scene_hint(deep.get("title", ""), deep.get("subheads"), deep.get("tags"))
+    mood = _mood_of(deep.get("tone", ""))
+    subject = (topic or deep.get("title") or "블로그 글").strip()
+    img_n = deep.get("images")
+    img_txt = str(img_n) if img_n is not None else "?"
+    want_n = max(3, deep.get("subheadCount") or 3) + 1
+    return (
+        '"%s" 글의 카드 배경 이미지를 만들어 주세요.\n'
+        '(참고 글: %s · 사진 %s장 · %s)\n\n'
+        '장면: %s\n'
+        '분위기: %s 실제 사진처럼 자연스럽게. 과장된 합성 느낌 없이.\n'
+        '색감: %s 중심.\n'
+        '구도: 가로로 넓게(16:9), 한쪽 절반은 제목을 얹을 수 있도록 단순한 여백으로 비워 주세요. '
+        '피사체는 반대쪽에 둡니다.\n'
+        '비율: 16:9 한 장, 같은 장면을 1:1로 한 장 더.\n\n'
+        '넣지 말 것:\n'
+        '- 이미지 안의 글자·숫자·로고·워터마크 (제목은 제가 따로 얹습니다)\n'
+        '- 손·손가락·얼굴 클로즈업 (어색하게 나오기 쉽습니다). 사람이 필요하면 멀리 있는 뒷모습만.\n'
+        '- 특정 브랜드 로고, 알아보기 힘든 문자, 과한 장식 요소\n\n'
+        '참고 글은 사진 %s장을 썼습니다. 같은 톤으로 %s장을 만들 때 장면만 소제목에 맞게 바꿔 주세요.'
+        % (subject, deep.get("title") or "", img_txt, deep.get("tone") or "",
+           scene, mood, palette, img_txt, want_n)
+    )
+
+
+def _ref_post_prompt(deep, topic, category, keywords, direction=""):
+    subject = (topic or "").strip() or "참고 글과 같은 주제"
+    hook = deep.get("hookStyle") or "정보형"
+    hook_how = {
+        "질문형": "첫 줄에서 질문을 던지고 바로 답을 주는 방식",
+        "숫자형": "첫 줄에 금액·날짜·개수 같은 숫자를 앞세우는 방식",
+        "공감형": "첫 줄에서 독자의 상황을 짚어 주는 방식",
+        "정보형": "첫 줄에서 결론부터 말하는 방식",
+    }.get(hook, "첫 줄에서 결론부터 말하는 방식")
+    subs = deep.get("subheads") or []
+    sub_line = " / ".join(subs) if subs else "(참고 글에 뚜렷한 소제목이 없음 — 3~4개로 직접 구성)"
+    img_n = deep.get("images")
+    lines = [
+        "아래 참고 글의 '구성과 호흡'만 따라 해서, 내 주제로 네이버 블로그 글을 새로 써 주세요.",
+        "참고 글의 문장·문단·예시는 한 줄도 그대로 옮기지 마세요. (표절 금지)",
+        "",
+        "[참고 글 구조]",
+        "- 분량: 공백 제외 약 %s자" % (_num(deep.get("charsExcl")) or "2,000"),
+        "- 소제목: %s개 — %s" % (deep.get("subheadCount") or 4, sub_line),
+        "- 문장: 한 문장 한 줄. 1문장 1줄 비율 %s%%, 줄당 평균 %s자"
+        % (deep.get("sentencePerLine"), deep.get("avgLineChars")),
+        "- 말투: %s 중심 (%s)" % (deep.get("tone"), deep.get("toneMixText")),
+        "- 도입: %s 훅 — %s" % (hook, hook_how),
+        "- 이미지: %s장 자리 (대표 1장 + 소제목마다 1장)"
+        % (img_n if img_n is not None else "3~5"),
+        "- 인용 강조: %s곳" % (deep.get("quotes") or 0),
+        "- 태그: 10개 (띄어쓰기 없는 단일 태그)",
+        "",
+        "[내 글 조건]",
+        "- 주제: %s" % subject,
+        "- 카테고리: %s" % (category or "정부지원금·복지"),
+        "- 독자: 40~60대",
+        "- 꼭 넣을 키워드: %s" % (_kw_text(keywords) if keywords else "(없음)"),
+        "- 방향/요청: %s" % (direction or "(없음)"),
+        "",
+        "[쓰지 말 것]",
+        "- 확인되지 않은 금액·기간·기관명을 만들지 마세요. 모르면 '공고문 확인 필요'로 씁니다.",
+        "- 실제로 겪은 일처럼 쓰지 마세요. (경험담 금지)",
+        "- 이모지, 해시태그, 마크다운 강조(**, __) 금지. '총정리' 같은 낚시 표현 금지.",
+        "",
+        "[출력]",
+        "1) 제목 1개 (25~35자)",
+        "2) 본문: '## ' 소제목으로 시작하는 줄 + 한 문장 한 줄, 문단 사이 빈 줄, '> ' 인용 1곳",
+        "3) 태그 10개",
+    ]
+    return "\n".join(lines)
+
+
+def analyze_post_url_payload(payload):
+    t0 = time.time()
+    blog_id, log_no = parse_naver_post_url(payload.get("url") or "")
+    url = MOBILE_POST.format(blog_id=blog_id, log_no=log_no)
+    try:
+        html = http_get(url, referer="https://m.blog.naver.com/" + blog_id, timeout=15, retries=1)
+    except ApiError as e:
+        if e.code in (400, 403, 404, 410):
+            raise ValueError("글을 찾지 못했어요. 비공개·이웃공개·삭제된 글은 읽을 수 없습니다.")
+        raise ValueError("네이버가 응답하지 않았습니다 (HTTP %s). 잠시 뒤 다시 시도해 주세요." % e.code)
+    except Exception:  # noqa: BLE001
+        raise ValueError("네이버에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.")
+
+    deep = deep_analyze_html(html, blog_id, log_no)
+    topic = (payload.get("topic") or "").strip()
+    category = (payload.get("category") or "").strip()
+    keywords = payload.get("keywords") or []
+    direction = (payload.get("direction") or "").strip()
+
+    style = {
+        "tone": deep["tone"],
+        "toneMix": deep["toneMix"],
+        "toneMixText": deep["toneMixText"],
+        "targetChars": deep["charsExcl"],
+        "subheadCount": deep["subheadCount"],
+        "subheads": deep["subheads"],
+        "imageCount": deep["images"],
+        "hookStyle": deep["hookStyle"],
+        "sentencePerLine": deep["sentencePerLine"],
+        "avgLineChars": deep["avgLineChars"],
+        "quoteCount": deep["quotes"],
+        "tags": deep["tags"],
+        "title": deep["title"],
+        "sourceUrl": "https://blog.naver.com/%s/%s" % (blog_id, log_no),
+    }
+    return {
+        "ok": True,
+        "url": "https://blog.naver.com/%s/%s" % (blog_id, log_no),
+        "blogId": blog_id,
+        "logNo": log_no,
+        "analysis": deep,
+        "styleGuide": style,
+        "imagePrompt": _ref_image_prompt(deep, topic),
+        "postPrompt": _ref_post_prompt(deep, topic, category, keywords, direction),
+        "elapsedMs": int((time.time() - t0) * 1000),
+    }
+
+
+def _ref_style_text(ref):
+    """참고 글 스타일을 기획안·제목·원고 프롬프트에 붙일 짧은 지시문으로."""
+    if not isinstance(ref, dict) or not ref:
+        return ""
+    lines = ["[참고 글 스타일 — 아래 수치를 기본값보다 우선 적용]"]
+    if ref.get("targetChars"):
+        lines.append("- 분량: 공백 제외 약 %s자" % _num(ref["targetChars"]))
+    if ref.get("subheadCount"):
+        lines.append("- 소제목: %s개" % ref["subheadCount"])
+    subs = ref.get("subheads") or []
+    if subs:
+        lines.append("- 참고 글 소제목 흐름: " + " / ".join(str(s) for s in subs[:6]))
+    if ref.get("tone"):
+        lines.append("- 말투: %s 중심 (%s)" % (ref["tone"], ref.get("toneMixText") or ref["tone"]))
+    if ref.get("sentencePerLine"):
+        lines.append("- 문장: 한 문장 한 줄, 1문장 1줄 비율 %s%%, 줄당 평균 %s자"
+                     % (ref["sentencePerLine"], ref.get("avgLineChars") or "?"))
+    if ref.get("hookStyle"):
+        lines.append("- 도입: %s 훅" % ref["hookStyle"])
+    if ref.get("imageCount") is not None:
+        lines.append("- 이미지: %s장 자리" % ref["imageCount"])
+    if ref.get("quoteCount") is not None:
+        lines.append("- 인용 강조: %s곳" % ref["quoteCount"])
+    lines.append("위 수치를 따르되, 참고 글의 문장과 내용은 절대 그대로 옮기지 마세요.")
+    return "\n".join(lines)
+
+
 # ============================================================ 프롬프트
 
 SYSTEM_PROMPT = """당신은 네이버 블로그 '오늘의 지원금 연구소'의 전문 작가입니다.
@@ -594,6 +1067,7 @@ def build_prompt(action, p):
     keywords = p.get("keywords") or []
     direction = (p.get("direction") or "").strip()
     bench = p.get("benchmark")
+    reftxt = _ref_style_text(p.get("refStyle"))
 
     if action == "outline":
         user = f"""주제: {topic}
@@ -602,10 +1076,12 @@ def build_prompt(action, p):
 함께 노출할 키워드: {_kw_text(keywords)}
 사용자 요청/방향: {direction or "(없음)"}
 {_bench_text(bench)}
+{reftxt}
 
 이 주제로 네이버 블로그 글 3편의 기획안을 서로 다른 각도로 만드세요.
 - 검색형(궁금증 해결)과 홈판형(읽고 싶게) 각도가 섞이게.
 - 각 기획안은 소제목 3~4개와 각 소제목에서 다룰 포인트 2개를 가집니다.
+- 참고 글 스타일이 있으면 소제목 개수와 도입 방식을 그 글에 맞춥니다.
 - questions는 독자가 실제로 검색할 법한 질문 4개.
 
 JSON 형식:
@@ -623,6 +1099,7 @@ JSON 형식:
 독자 상황: {plan.get("target") or "(없음)"}
 핵심 키워드: {_kw_text(plan.get("keywords") or keywords)}
 사용자 요청: {direction or "(없음)"}
+{reftxt}
 
 네이버 블로그 제목 5개를 만드세요. 조건:
 - 길이 25~35자 (공백 포함). 40자를 넘으면 모바일에서 잘립니다.
@@ -647,9 +1124,11 @@ JSON 형식:
 참고 키워드: {_kw_text(plan.get("keywords") or keywords)}
 사용자 요청: {direction or "(없음)"}
 {_bench_text(bench)}
+{reftxt}
 
 본문을 쓰세요. 조건:
 - 공백 제외 2,000~2,500자. 너무 짧으면 정보가 부족하고, 3,000자를 넘으면 모바일에서 이탈합니다.
+  (참고 글 스타일의 목표 분량이 있으면 그 수치를 우선합니다)
 - 한 문장 한 줄, 문단 사이 빈 줄.
 - 소제목 3~4개를 '## '로 시작하는 줄로. 소제목은 24px 굵게 표시될 자리입니다.
 - 소제목 아래 첫 문장은 결론부터. 그다음 근거·조건·예시.
@@ -1597,6 +2076,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._err(str(e))
             except Exception as e:  # noqa: BLE001
                 self._err("폴더를 열지 못했습니다 (%s)." % type(e).__name__, 500)
+            return
+
+        if parsed.path == "/api/analyze_post_url":
+            try:
+                self._json(analyze_post_url_payload(payload))
+            except ValueError as e:
+                self._err(str(e))
+            except ApiError as e:
+                self._err("네이버가 응답하지 않습니다 (HTTP %s). 잠시 뒤 다시 시도해 주세요." % e.code, 502)
+            except Exception as e:  # noqa: BLE001
+                self._err("글을 분석하지 못했어요 (%s)." % type(e).__name__, 502)
             return
 
         if parsed.path == "/api/benchmark":

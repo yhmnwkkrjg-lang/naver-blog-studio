@@ -97,6 +97,19 @@
       </div>
       <div class="bench hidden" id="benchBox"></div>
     </div>
+
+    <div class="card">
+      <div class="kw-head">
+        <h3>🔗 참고 블로그 글 링크 심층 분석 <span class="muted small">· 구조·말투를 그대로 따라 쓰기</span></h3>
+        <span class="small muted" id="refStatus"></span>
+      </div>
+      <div class="row mt10">
+        <input class="grow" type="text" id="inpRefUrl" placeholder="https://blog.naver.com/아이디/글번호" autocomplete="off" spellcheck="false">
+        <button class="btn soft" id="btnAnalyzeRef">🔍 글 심층 분석</button>
+      </div>
+      <div class="inline-hint">마음에 드는 공개 글 주소를 넣으면 분량·말투·소제목·이미지 수를 세고, 비슷하게 쓰는 프롬프트를 만들어 줍니다. 네이버 로그인 없이 누구나 볼 수 있는 공개 글만 읽습니다.</div>
+      <div class="ref-box hidden" id="refBox"></div>
+    </div>
   </section>
 
   <!-- ============================================ STEP 2 -->
@@ -206,6 +219,7 @@
           <div class="row mt8">
             <button class="btn" id="btnAiImage" type="button">✨ AI 이미지 생성</button>
             <button class="btn ghost small" id="btnPromptFromTitle" type="button">제목으로 채우기</button>
+            <button class="btn ghost small" id="btnCopyImgPrompt" type="button">📋 프롬프트 복사</button>
           </div>
           <div class="small muted mt8" id="aiImageStatus">키가 없으면 아래 [내 사진 불러오기]로 사진·AI 이미지를 넣어도 됩니다.</div>
         </div>
@@ -229,6 +243,7 @@
         <output id="outScrim">65%</output>
       </div>
       <div class="inline-hint">사진을 넣으면 글자가 읽히도록 사진 위를 살짝 덮습니다. 0%는 사진 그대로, 85%는 글자가 가장 잘 보입니다. 사진 배경은 이 화면을 닫으면 사라지지만, 저장한 PNG에는 그대로 남습니다.</div>
+      <div class="inline-hint">Gemini·ChatGPT에서 이미지를 복사한 뒤 이 화면에서 <b>Ctrl+V</b>(맥은 ⌘V)를 누르면, 파일로 저장하지 않고 바로 배경으로 들어갑니다.</div>
     </div>
 
     <div class="card">

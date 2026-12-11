@@ -138,6 +138,7 @@
       topic: '', category: '정부지원금·복지', target: '40~60대', tone: '담백한 정보형',
       keywords: [], suggestions: [], counts: {}, competition: null, kwQuery: '',
       bench: null, useBench: false,
+      ref: null, useRef: false, refUrl: '',
       direction: '', plans: [], planIndex: -1,
       titles: [], title: '',
       body: '', tags: [],
@@ -150,7 +151,7 @@
     return {
       kind: 'thumb', title: '', badge: '', sub: '', theme: 'green', size: 100,
       align: 'left', pattern: 'dots', watermark: '오늘의 지원금 연구소', cards: [],
-      scrim: 65, prompt: ''
+      scrim: 65, prompt: '', promptEdited: false
     };
   }
   function loadState() {
@@ -165,6 +166,7 @@
           }
           if (!base.image || typeof base.image !== 'object') base.image = storyImage();
           if (!base.image.cards) base.image.cards = [];
+          if (typeof base.image.promptEdited !== 'boolean') base.image.promptEdited = false;
         }
       }
     } catch (e) { /* 무시하고 기본값 */ }
@@ -272,7 +274,8 @@
       plan: currentPlan(),
       title: state.title,
       body: state.body,
-      benchmark: state.useBench ? state.bench : null
+      benchmark: state.useBench ? state.bench : null,
+      refStyle: (state.useRef && state.ref && state.ref.styleGuide) ? state.ref.styleGuide : null
     };
     if (extra) { for (var k in extra) { if (Object.prototype.hasOwnProperty.call(extra, k)) body[k] = extra[k]; } }
     return body;
@@ -473,12 +476,115 @@
     var val = (v === null || v === undefined) ? '?' : v;
     return '<div class="metric"><div class="k">' + k + '</div><div class="v">' + val + ' <small>' + unit + '</small></div></div>';
   }
+  function fmtNum(v) {
+    if (typeof v !== 'number' || !isFinite(v)) return (v === null || v === undefined) ? '?' : String(v);
+    var parts = String(Math.round(v * 10) / 10).split('.');
+    parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return parts.join('.');
+  }
   function setUseBench(on) {
     state.useBench = !!on;
     var a = $('chkUseBench'), b = $('chkUseBench2');
     if (a) a.checked = state.useBench;
     if (b) b.checked = state.useBench;
     saveLater();
+  }
+
+  // ------------------------------------------------------------------ step 1: 참고 글 링크 심층 분석
+  function analyzeRef() {
+    var inp = $('inpRefUrl');
+    var url = (inp ? inp.value : '').trim();
+    if (!url) { toast('참고 글 주소를 넣어 주세요.', true); if (inp) inp.focus(); return; }
+    var btn = $('btnAnalyzeRef');
+    busy(btn, true, ' 분석 중');
+    if ($('refStatus')) $('refStatus').textContent = '공개 글을 읽고 구조를 세는 중…';
+    apiPost('/api/analyze_post_url', {
+      url: url,
+      topic: state.topic,
+      category: state.category,
+      keywords: state.keywords,
+      direction: state.direction
+    }).then(function (res) {
+      busy(btn, false);
+      if ($('refStatus')) $('refStatus').textContent = '';
+      if (!res || !res.ok) { toast((res && res.error) || '분석하지 못했습니다.', true); return; }
+      state.ref = res;
+      state.refUrl = url;
+      state.useRef = true;
+      // 5단계 AI 이미지 설명은 손으로 고친 적이 없을 때만 참고 글 프롬프트로 채운다
+      if (res.imagePrompt && !state.image.promptEdited) {
+        state.image.prompt = res.imagePrompt;
+        if ($('inpImgPrompt')) $('inpImgPrompt').value = res.imagePrompt;
+      }
+      renderRef();
+      saveLater();
+      var a = res.analysis || {};
+      var short = [];
+      if (a.charsExcl) short.push(a.charsExcl.toLocaleString('ko-KR') + '자');
+      if (a.tone) short.push(a.tone);
+      if (a.subheadCount !== undefined) short.push('소제목 ' + a.subheadCount + '개');
+      toast('분석 완료 · ' + short.join(' · ') + ' — 스타일을 내 글에 반영합니다.');
+    }).catch(function (e) {
+      busy(btn, false);
+      if ($('refStatus')) $('refStatus').textContent = '';
+      toast(e.message || '참고 글을 분석하지 못했습니다.', true);
+    });
+  }
+
+  function renderRef() {
+    var box = $('refBox');
+    if (!box) return;
+    var r = state.ref;
+    var a = (r && r.analysis) || null;
+    if (!a) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+    box.classList.remove('hidden');
+
+    var html = '<div class="ref-head"><div>'
+      + '<b class="ref-title">' + esc(a.title || '(제목 없음)') + '</b>'
+      + '<div class="small muted">' + esc(a.blogName || a.blogId || '') + (a.author ? ' · ' + esc(a.author) : '')
+      + (a.postDate ? ' · ' + esc(a.postDate) : '') + '</div></div>'
+      + '<a class="btn ghost small" href="' + esc(r.url || '#') + '" target="_blank" rel="noreferrer">원문 열기</a></div>';
+
+    html += '<div class="bench-metrics mt10">'
+      + metric('본문 글자', fmtNum(a.charsExcl), '자') + metric('줄 수', fmtNum(a.lineCount), '줄')
+      + metric('말투', a.tone || '?', '') + metric('소제목', fmtNum(a.subheadCount), '개')
+      + '</div>';
+    html += '<div class="bench-metrics mt8 ref-metrics-3">'
+      + metric('1문장 1줄', fmtNum(a.sentencePerLine), '%')
+      + metric('이미지', fmtNum(a.images), '장')
+      + metric('인용 박스', fmtNum(a.quotes), '곳')
+      + '</div>';
+
+    if (a.subheads && a.subheads.length) {
+      html += '<div class="small muted mt10">소제목 뼈대</div><ol class="ref-subheads">';
+      a.subheads.forEach(function (s) { html += '<li>' + esc(s) + '</li>'; });
+      html += '</ol>';
+    }
+    if (a.toneMixText) {
+      html += '<div class="small muted mt8">말투 비율 · ' + esc(a.toneMixText) + '</div>';
+    }
+
+    html += '<label class="ref-use mt10"><input type="checkbox" id="chkUseRef"'
+      + (state.useRef ? ' checked' : '') + '> <span>이 글 스타일을 내 글·이미지에 반영</span></label>';
+    html += '<div class="ref-actions">'
+      + '<button class="btn soft small" type="button" id="btnCopyRefImage">📋 비슷한 이미지 프롬프트 복사</button>'
+      + '<button class="btn soft small" type="button" id="btnCopyRefPost">📋 비슷한 글쓰기 프롬프트 복사</button>'
+      + '</div>';
+    html += '<div class="inline-hint">이미지 프롬프트는 5단계 ‘AI 이미지 설명’에도 자동으로 들어갑니다. 글쓰기 프롬프트는 Gemini·ChatGPT에 그대로 붙여넣으세요.</div>';
+    box.innerHTML = html;
+
+    var chk = $('chkUseRef');
+    if (chk) {
+      chk.onchange = function () {
+        state.useRef = !!this.checked;
+        saveLater();
+        toast(state.useRef ? '참고 글 스타일을 기획안·원고에 반영합니다.' : '참고 글 스타일 반영을 껐습니다.');
+      };
+    }
+    var bImg = $('btnCopyRefImage');
+    if (bImg) bImg.onclick = function () { copyText(state.ref ? state.ref.imagePrompt : '', '이미지 프롬프트'); };
+    var bPost = $('btnCopyRefPost');
+    if (bPost) bPost.onclick = function () { copyText(state.ref ? state.ref.postPrompt : '', '글쓰기 프롬프트'); };
   }
 
   // ------------------------------------------------------------------ step 2: 기획안
@@ -1381,14 +1487,44 @@
     img.src = dataUrl;
   }
 
-  function setPhotoFromFile(file) {
+  function setPhotoFromFile(file, note) {
     if (!file) return;
     if (!/^image\//.test(file.type || '')) { toast('이미지 파일만 넣을 수 있습니다.', true); return; }
     if (file.size > 25 * 1024 * 1024) { toast('사진이 너무 큽니다(25MB까지). 줄여서 다시 넣어 주세요.', true); return; }
     var reader = new FileReader();
-    reader.onload = function () { setPhotoFromDataUrl(String(reader.result || ''), file.name); };
+    reader.onload = function () { setPhotoFromDataUrl(String(reader.result || ''), file.name, note); };
     reader.onerror = function () { toast('사진을 읽지 못했습니다.', true); };
     reader.readAsDataURL(file);
+  }
+
+  // Ctrl+V(⌘V): 5단계에서 클립보드의 이미지를 바로 배경으로
+  function handlePaste(e) {
+    if (!state || Number(state.step) !== 5) return;
+    var dt = (e && (e.clipboardData || (typeof window !== 'undefined' && window.clipboardData))) || null;
+    if (!dt) return;
+    var file = null;
+    var items = dt.items || [];
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (it && it.kind === 'file' && /^image\//.test(it.type || '') && it.getAsFile) {
+        file = it.getAsFile();
+        if (file) break;
+      }
+    }
+    if (!file && dt.files && dt.files.length) {
+      for (var j = 0; j < dt.files.length; j++) {
+        if (/^image\//.test(dt.files[j].type || '')) { file = dt.files[j]; break; }
+      }
+    }
+    if (!file) return;
+    if (e.preventDefault) e.preventDefault();
+    setPhotoFromFile(file, '📋 붙여넣은 이미지를 배경으로 넣었습니다!');
+  }
+
+  function copyImagePrompt() {
+    var v = ($('inpImgPrompt') ? $('inpImgPrompt').value : '').trim() || state.image.prompt || defaultImagePrompt();
+    if (v && v !== state.image.prompt) state.image.prompt = v;
+    copyText(v, '이미지 프롬프트');
   }
 
   function clearPhoto() {
@@ -1745,6 +1881,10 @@
     });
     $('btnBench').onclick = runBenchmark;
     $('chkUseBench').onchange = function () { setUseBench(this.checked); };
+    $('btnAnalyzeRef').onclick = analyzeRef;
+    $('inpRefUrl').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); analyzeRef(); }
+    });
 
     // step 2
     $('btnPlans').onclick = generatePlans;
@@ -1805,14 +1945,20 @@
     $('btnOpenImage').onclick = openImageBig;
     $('btnClearPhoto').onclick = clearPhoto;
     $('btnAiImage').onclick = aiImage;
+    $('btnCopyImgPrompt').onclick = copyImagePrompt;
     $('btnPromptFromTitle').onclick = function () {
       var v = defaultImagePrompt();
       $('inpImgPrompt').value = v;
       state.image.prompt = v;
+      state.image.promptEdited = true;
       saveLater();
       toast('제목으로 설명을 채웠습니다. 마음대로 고쳐도 됩니다.');
     };
-    $('inpImgPrompt').addEventListener('input', function () { state.image.prompt = this.value; saveLater(); });
+    $('inpImgPrompt').addEventListener('input', function () {
+      state.image.prompt = this.value;
+      state.image.promptEdited = true;
+      saveLater();
+    });
     $('rngScrim').addEventListener('input', function () {
       state.image.scrim = Number(this.value);
       if ($('outScrim')) $('outScrim').textContent = this.value + '%';
@@ -1866,6 +2012,9 @@
     window.addEventListener('dragover', function (e) { e.preventDefault(); });
     window.addEventListener('drop', function (e) { e.preventDefault(); });
 
+    // 5단계에서 Ctrl+V(⌘V)로 복사한 이미지를 바로 배경으로
+    document.addEventListener('paste', handlePaste);
+
     // step 6
     $('btnCopyTitle').onclick = copyTitle;
     $('btnCopyBodyText').onclick = copyBodyPlain;
@@ -1910,6 +2059,7 @@
     $('selTarget').value = state.target || '40~60대';
     $('selTone').value = state.tone || '담백한 정보형';
     $('inpKeyword').value = state.kwQuery || '';
+    $('inpRefUrl').value = state.refUrl || '';
     $('inpDirection').value = state.direction || '';
     $('inpTitle').value = state.title || '';
     $('bodyText').value = state.body || '';
@@ -1924,6 +2074,7 @@
     renderPicked();
     if (state.competition) renderCompetition();
     renderBench();
+    renderRef();
     renderPlans();
     renderTitles();
     updateTitleCount();

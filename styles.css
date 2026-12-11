@@ -263,6 +263,31 @@ textarea { resize: vertical; line-height: 1.7; }
 .comp-item a:hover { text-decoration: underline; }
 .comp-item .meta { color: var(--muted); font-size: 11.5px; }
 
+/* ---------------------------------------------------------------- 참고 글 심층 분석 */
+.ref-box {
+  margin-top: 12px; padding: 14px; border-radius: 12px;
+  background: #fbfdfc; border: 1px solid #dcebe4;
+}
+.ref-box.hidden { display: none; }
+.ref-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.ref-title { font-size: 14px; font-weight: 800; letter-spacing: -0.2px; line-height: 1.4; }
+.ref-metrics-3 { grid-template-columns: repeat(3, 1fr); }
+.ref-subheads {
+  margin: 6px 0 0; padding-left: 20px;
+  font-size: 12.5px; color: var(--ink-2); line-height: 1.7;
+}
+.ref-subheads li::marker { color: var(--green-dark); font-weight: 800; }
+.ref-use {
+  display: flex; align-items: center; gap: 7px;
+  padding: 9px 11px; border-radius: 10px;
+  background: var(--green-soft); border: 1px dashed #b9e3cb;
+  font-size: 12.5px; font-weight: 700; color: var(--green-deep);
+  cursor: pointer;
+}
+.ref-use input { accent-color: var(--green); }
+.ref-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.mt8 { margin-top: 8px; }
+
 /* ---------------------------------------------------------------- plans */
 .plans { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
 .plan {
