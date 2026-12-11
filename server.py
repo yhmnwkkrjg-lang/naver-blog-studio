@@ -1202,6 +1202,14 @@ def _openai_image(api_key, model, prompt, kind):
     raise RuntimeError("OpenAI가 이미지를 돌려주지 않았습니다.")
 
 
+def _api_key_error(e):
+    if not isinstance(e, ApiError):
+        return False
+    body = (e.body or "").lower()
+    return ("api key not valid" in body or "api_key_invalid" in body
+            or "incorrect api key" in body or e.code == 401)
+
+
 def _friendly_image_error(provider, e):
     if isinstance(e, ApiError):
         text = (e.body or "")[:800]
@@ -1216,6 +1224,8 @@ def _friendly_image_error(provider, e):
         except Exception:
             pass
         low = msg.lower()
+        if "api key not valid" in low or "api_key_invalid" in low or "incorrect api key" in low:
+            return "API 키가 올바르지 않습니다. ⚙ 설정에서 키를 다시 확인해 주세요."
         if e.code in (401, 403) and ("api key" in low or "api_key" in low or "invalid" in low):
             return "API 키가 올바르지 않습니다. ⚙ 설정에서 키를 다시 확인해 주세요."
         if e.code == 403 and ("billing" in low or "paid" in low or "plan" in low or "quota" in low):
@@ -1270,6 +1280,9 @@ def image_payload(payload):
                         "kind": kind, "dataUrl": data_url,
                         "elapsedMs": int((time.time() - t0) * 1000)}
             except ApiError as e:
+                if _api_key_error(e):
+                    return {"ok": False, "mode": "error", "provider": provider,
+                            "error": _friendly_image_error(provider, e)}
                 errors.append((e, m))
                 if e.code in (400, 401, 403, 404):
                     continue
@@ -1284,6 +1297,9 @@ def image_payload(payload):
                         "kind": kind, "dataUrl": data_url,
                         "elapsedMs": int((time.time() - t0) * 1000)}
             except ApiError as e:
+                if _api_key_error(e):
+                    return {"ok": False, "mode": "error", "provider": provider,
+                            "error": _friendly_image_error(provider, e)}
                 errors.append((e, m))
                 if e.code in (400, 401, 403, 404):
                     continue
@@ -1300,6 +1316,9 @@ def image_payload(payload):
                         "kind": kind, "dataUrl": data_url,
                         "elapsedMs": int((time.time() - t0) * 1000)}
             except ApiError as e:
+                if _api_key_error(e):
+                    return {"ok": False, "mode": "error", "provider": provider,
+                            "error": _friendly_image_error(provider, e)}
                 errors.append((e, m))
                 if e.code in (400, 403, 404):
                     continue
