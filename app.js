@@ -1426,6 +1426,24 @@
     $('scrim').onclick = closeSettings;
     $('btnCloseSettings').onclick = closeSettings;
     $('btnDoneSettings').onclick = closeSettings;
+    if ($('btnUpdate')) {
+      $('btnUpdate').onclick = function () {
+        var b = $('btnUpdate');
+        busy(b, true, ' 확인 중');
+        apiPost('/api/update', {}).then(function (res) {
+          busy(b, false);
+          if (res && res.updated) {
+            toast('v' + res.version + ' 업데이트 완료! 새로고침합니다…');
+            setTimeout(function () { location.reload(); }, res.serverRestart ? 1200 : 400);
+          } else {
+            toast('이미 최신 버전(v' + ((res && res.version) || '1.2') + ')입니다.');
+          }
+        }).catch(function (err) {
+          busy(b, false);
+          toast(err.message || '업데이트 확인에 실패했습니다.', true);
+        });
+      };
+    }
 
     // stepper
     var steps = document.querySelectorAll('.step');

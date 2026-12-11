@@ -29,7 +29,7 @@ PORT = int(os.environ.get("PORT", "8788"))
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 KST = timezone(timedelta(hours=9))
-APP_VERSION = "1.1"
+APP_VERSION = "1.2"
 REPO_RAW_BASE = "https://raw.githubusercontent.com/yhmnwkkrjg-lang/naver-blog-studio/main"
 
 # 윈도우 콘솔(cp949)에서도 한글 출력이 깨지거나 멈추지 않게
@@ -1181,6 +1181,22 @@ class Handler(BaseHTTPRequestHandler):
                 self._err("분석하지 못했어요 (%s)." % type(e).__name__, 502)
             return
 
+        if parsed.path == "/api/update":
+            try:
+                res = run_update(force=bool(payload.get("force")))
+                self._json(res)
+                if res.get("serverRestart"):
+                    threading.Timer(
+                        0.6,
+                        lambda: os.execv(
+                            sys.executable,
+                            [sys.executable, os.path.abspath(__file__), "--no-update", "--no-browser"],
+                        ),
+                    ).start()
+            except Exception as e:  # noqa: BLE001
+                self._err("업데이트 확인 중 문제가 생겼습니다 (%s)." % type(e).__name__, 502)
+            return
+
         if parsed.path == "/api/config":
             cfg = load_config()
             if payload.get("clear"):
@@ -1219,44 +1235,49 @@ def pick_port(start):
     return None
 
 
+def run_update(force=False):
+    ts = int(time.time())
+    req = urllib.request.Request(
+        "%s/version.json?t=%d" % (REPO_RAW_BASE, ts),
+        headers={"User-Agent": UA, "Cache-Control": "no-cache"},
+    )
+    with urllib.request.urlopen(req, timeout=4) as resp:
+        meta = json.loads(resp.read().decode("utf-8"))
+    remote_ver = str(meta.get("version", "")).strip() or APP_VERSION
+    if not force and remote_ver == APP_VERSION:
+        return {"ok": True, "updated": False, "version": remote_ver, "serverRestart": False}
+    files = meta.get("files") or ["index.html", "styles.css", "app.js", "server.py"]
+    server_changed = False
+    for fn in files:
+        if "/" in fn or "\\" in fn or ".." in fn or fn == "config.json":
+            continue
+        f_req = urllib.request.Request(
+            "%s/%s?t=%d" % (REPO_RAW_BASE, urllib.parse.quote(fn), ts),
+            headers={"User-Agent": UA, "Cache-Control": "no-cache"},
+        )
+        with urllib.request.urlopen(f_req, timeout=6) as f_resp:
+            data = f_resp.read()
+        if not data:
+            continue
+        dst = os.path.join(BASE_DIR, fn)
+        tmp = dst + ".tmp"
+        with open(tmp, "wb") as out:
+            out.write(data)
+        os.replace(tmp, dst)
+        if fn == "server.py":
+            server_changed = True
+    return {"ok": True, "updated": True, "version": remote_ver, "serverRestart": server_changed}
+
+
 def auto_update():
     if "--no-update" in sys.argv or os.environ.get("NO_UPDATE") == "1":
         return
     try:
-        ts = int(time.time())
-        req = urllib.request.Request(
-            "%s/version.json?t=%d" % (REPO_RAW_BASE, ts),
-            headers={"User-Agent": UA, "Cache-Control": "no-cache"},
-        )
-        with urllib.request.urlopen(req, timeout=3) as resp:
-            meta = json.loads(resp.read().decode("utf-8"))
-        remote_ver = str(meta.get("version", "")).strip()
-        if not remote_ver or remote_ver == APP_VERSION:
-            return
-        print("[업데이트] 새 버전 v%s 발견! 자동 업데이트 중..." % remote_ver)
-        files = meta.get("files") or ["index.html", "styles.css", "app.js", "server.py"]
-        server_changed = False
-        for fn in files:
-            if "/" in fn or "\\" in fn or ".." in fn or fn == "config.json":
-                continue
-            f_req = urllib.request.Request(
-                "%s/%s?t=%d" % (REPO_RAW_BASE, urllib.parse.quote(fn), ts),
-                headers={"User-Agent": UA, "Cache-Control": "no-cache"},
-            )
-            with urllib.request.urlopen(f_req, timeout=6) as f_resp:
-                data = f_resp.read()
-            if not data:
-                continue
-            dst = os.path.join(BASE_DIR, fn)
-            tmp = dst + ".tmp"
-            with open(tmp, "wb") as out:
-                out.write(data)
-            os.replace(tmp, dst)
-            if fn == "server.py":
-                server_changed = True
-        print("[업데이트] v%s 적용 완료!" % remote_ver)
-        if server_changed:
-            os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), "--no-update"] + sys.argv[1:])
+        res = run_update(force=False)
+        if res.get("updated"):
+            print("[업데이트] v%s 적용 완료!" % res.get("version"))
+            if res.get("serverRestart"):
+                os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), "--no-update"] + sys.argv[1:])
     except Exception:  # noqa: BLE001
         pass
 
